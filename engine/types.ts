@@ -464,7 +464,7 @@ export interface ActionEffect {
   readonly absorbed: number
   /**
    * 本次治疗**真正清掉**的灼烧层数（仅 `kind: 'heal'` 有；无灼烧时为 0）。
-   * 治疗按 `实际恢复量 × 0.05` 清 DOT 层数，层数是唯一允许带小数的累加器 ⇒ 本字段也可能是小数。
+   * 预算 = `声明治疗量 × 0.05`（与实际恢复量无关），层数是唯一允许带小数的累加器 ⇒ 本字段也可能是小数。
    */
   readonly cleansedBurn?: number
   /** 本次治疗真正清掉的剧毒层数（仅 `kind: 'heal'` 有；无剧毒时为 0） */
@@ -506,16 +506,21 @@ export interface ActionEffect {
  */
 export interface ActionLog {
   /**
-   * 发生本条动作结算的**触发帧序号**。
-   * 名称沿用旧的 `tick`，两级时钟落地后它的语义是触发帧；
-   * 改名属 （会连锁到 `docs/API文档.md` 的日志结构表与 `engine/log.ts`）。
+   * 本条动作结算发生的**真实全局时间**，单位 cs（0.01s）。
+   *
+   * 这是结算那一刻的 `BattleState.timeCs`，不是由触发帧号推算的近似值 ——
+   * 效果处理点每 5cs 一次，同一触发帧（20cs）内可以有多条日志，各自 cs 不同。
+   */
+  readonly cs: number
+  /**
+   * 发生本条动作结算的**触发帧序号**（20cs 一帧），用于按帧聚合展示。
    */
   readonly tick: number
   readonly actorSide: PlayerId
   /** 行动主体：卡牌 instanceId（被动带 `#id`）/ `技能:<id>` / `持续效果:<kind>` */
   readonly actor: string
   readonly sourceKind: 'active' | 'passive' | 'skill' | 'dot'
-  /** 本触发帧内的结算序号（1 基），用于展示优先级顺序 */
+  /** 本 cs 内的结算序号（1 基），用于展示同一 cs 内各条结算的优先级顺序 */
   readonly ordinal: number
   readonly effects: readonly ActionEffect[]
 }
@@ -552,7 +557,8 @@ export type LogLevel = 'error' | 'warn' | 'note' | 'info' | 'debug'
  *   （第 3 条：`zone: player` 上的卡牌专属排序键被忽略）；
  * - `aura.dot_warning`：`engine/aura.ts`（光环把 `burn` / `poison` 施加给玩家，暂定 WARN）；
  * - `aura.entered` / `aura.exited`：`engine/aura.ts` 的 `refreshAuras` 做 diff（INFO 级）；
- * - `stack_limit.truncated` 仍是**已定案但尚未实现**的预留码（`stackLimit` 批次落地时接入；⚠️ 码名是**线上字面量**、不随字段改名，见  日志约定）。
+ * - `stack_limit.truncated` 仍是**已定案但尚未实现**的预留码（`stackLimit` 批次落地时接入；⚠️ 码名是**线上字面量**、不随字段改名，见  日志约定）；
+ * - `heal.negative_amount`：`engine/primitives.ts` 的 `heal_player` 结算入口（声明治疗量为负时**先记再抛错**、中止对局）。
  */
 export type MessageCode =
   | 'skill.no_trigger_no_aura'
@@ -562,6 +568,7 @@ export type MessageCode =
   | 'aura.entered'
   | 'aura.exited'
   | 'stack_limit.truncated'
+  | 'heal.negative_amount'
 
 /**
  * 一条分级消息（"需要注意的提示"）。
@@ -591,7 +598,7 @@ export interface LogMessage {
 /**
  * 语言表：**纯数据**的「文案键 → 模板」映射（引擎不读文件，见 `BattleOptions.locale`）。
  *
- * 键 = 文案键（当前 = `MessageCode` 的 7 条消息码）；值 = 模板，占位符写作 `{参数名}`，
+ * 键 = 文案键（当前 = `MessageCode` 的 8 条消息码）；值 = 模板，占位符写作 `{参数名}`，
  * 参数取自 `LogMessage.data`；另有两个**派生参数** `{value}`（光环增减量的带符号显示，
  * 由 `engine/log.ts` 现算）。**缺表 / 缺键 ⇒ 逐条回落内置中文**。
  */

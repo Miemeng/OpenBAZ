@@ -227,7 +227,8 @@ describe('新时机词的广播', () => {
   })
 
   it('on_player_healed：cleansed_burn / cleansed_poison 随广播给出（按 0.05 比例真清掉的层数）', () => {
-    // 一次行动里先给自己一方叠 20 层灼烧、再治疗 40：实际恢复 40 ⇒ 清掉 40 × 0.05 = 2 层灼烧
+    // 一次行动里先给自己一方叠 20 层灼烧、再治疗：声明治疗量 40 ⇒ 预算 40 × 0.05 = 2 层灼烧
+    //（此处 A 方缺 100 血 ⇒ 实际恢复也刚好是 40；声明量与实际量的区分由 dot.test.ts 钉住）
     const selfBurner = cardOf('selfBurner', { atk: 1, heal: 40, burn: 20 }, [
       {
         id: 1,
@@ -248,7 +249,8 @@ describe('新时机词的广播', () => {
     ])
     const killer = cardOf('killer', { atk: 60 }, [damageAbility({ ref: 'self.atk' })])
 
-    // A 方开局不满血（缺 100），治疗才有实际恢复量、才会清洗 DOT
+    // A 方开局缺 100 血，用来同时区分实际恢复量与声明治疗量：
+    // 净化预算由声明治疗量 40 产生（40 × 0.05 = 2 层），不是由实际恢复量导致
     const result = battle([selfBurner, watcher], [killer], {
       captureFrames: true,
       hpA: 200,

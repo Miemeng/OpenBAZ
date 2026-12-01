@@ -5,6 +5,8 @@ dist/
 # 桌面壳：electron-builder 的输出（安装包 / 免安装目录）
 # 注：`desktop/dist/`（数据层构建产物）已被上面的 `dist/` 覆盖
 release/
+# 打包图标：由 `npm run icon`（tools/make-icon.mjs）生成，`desktop:pack` 会自动先跑
+build/icon.png
 
 # 日志与临时文件
 *.log

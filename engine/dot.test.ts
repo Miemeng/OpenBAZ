@@ -1,15 +1,18 @@
 // 持续效果结算口径测试
 
-// 这一组测试钉住四条口径（改 advanceDots 之前先读它们）：
+// 这一组测试钉住五条口径（改 advanceDots / healPlayerState 之前先读它们）：
 //   ① **相位 = 全局 cs 网格**：灼烧 50cs、剧毒 / 再生 100cs（= 每 5 个触发帧的末尾），与施加时刻无关；
 //   ② **合并粒度 = 玩家 × 种类**：同种多个实例合成一次结算；
 //   ③ **剧毒 + 再生合并为一次净值结算**：先毒后再生，净值为负扣血（无视护盾）、为正回血、为 0 仍算一次；
-//   ④ **再生跳不净化**：回血不按 0.05 削减灼烧 / 剧毒层数（那是 heal_player 原语的口径）。
+//   ④ **再生跳不净化**：回血不按 0.05 削减灼烧 / 剧毒层数（那是 heal_player 原语的口径）；
+//   ⑤ **heal_player 的净化按声明治疗量算**：预算 = 0.05 × 声明治疗量，灼烧 / 剧毒各自聚合后各扣一次，
+//      满血（实际恢复量 0）也照常净化。
 import { describe, expect, it } from 'vitest'
-import { advanceDots, applyDot } from './primitives.ts'
+import { advanceDots, applyAction, applyDot } from './primitives.ts'
 import { createBattleState } from './state.ts'
 import { runBattle } from './tick.ts'
-import type { BattleState, Card, PlayerState } from './types.ts'
+import type { EvalContext } from './expr.ts'
+import type { ActionEffect, BattleState, BoardCard, Card, PlayerState } from './types.ts'
 
 /** 空盘对局的最小状态（只用来直接调 advanceDots） */
 function setup(): { state: BattleState; player: PlayerState } {
@@ -18,6 +21,36 @@ function setup(): { state: BattleState; player: PlayerState } {
   player.hp = 200
   player.maxHp = 300
   return { state, player }
+}
+
+/** 直接结算原语用的求值上下文（`self` = 动作来源卡，无来源卡时为 null） */
+function evalContextOf(state: BattleState, self: BoardCard | null = null): EvalContext {
+  return {
+    state,
+    rng: state.rng,
+    self,
+    tick: 0,
+    side: 1,
+    vars: {},
+    ownPlayer: state.players[1],
+    enemyPlayer: state.players[2],
+  }
+}
+
+/** 结算一次 `heal_player`（玩家 1 自疗），返回该次观测结果 */
+function healAction(state: BattleState, amount: number): ActionEffect {
+  const effect = applyAction(state, { do: 'heal_player', target: 'own_player', amount }, evalContextOf(state))[0]
+  if (effect === undefined) throw new Error('测试装配错误：heal_player 未产出观测结果')
+  return effect
+}
+
+/** 该玩家某一种持续效果的**实例层数之和**（不含光环） */
+function dotStacksOf(player: PlayerState, kind: 'burn' | 'poison'): number {
+  let total = 0
+  for (const dot of player.dots) {
+    if (dot.kind === kind) total += dot.stacks
+  }
+  return total
 }
 
 describe('持续效果结算相位（全局 cs 网格）', () => {
@@ -185,5 +218,93 @@ describe('毒 / 再生同时跳（每 5 个触发帧的末尾）', () => {
     expect(poisonCs.length).toBeGreaterThan(0)
     expect(regenCs).toEqual(poisonCs) // 同时跳
     for (const cs of poisonCs) expect(cs % 100).toBe(0) // 落在整秒（第 5 个触发帧的末尾）
+  })
+})
+
+describe('治疗净化口径（heal_player）', () => {
+  it('多实例聚合：同一玩家的两个灼烧实例共用一个预算，按比例缩放', () => {
+    const { state, player } = setup()
+    applyDot(player, 'burn', 10, 'a')
+    applyDot(player, 'burn', 10, 'b')
+
+    // 预算 = 声明治疗量 40 × 0.05 = 2 层：逐实例各扣 2 会让总层数掉到 16，聚合后只清 2 层
+    const effect = healAction(state, 40)
+    expect(effect.cleansedBurn).toBeCloseTo(2, 6)
+    expect(player.hp).toBe(240)
+    expect(dotStacksOf(player, 'burn')).toBeCloseTo(18, 6)
+  })
+
+  it('满血也净化：预算按声明治疗量算，与实际恢复量无关', () => {
+    const { state, player } = setup()
+    player.hp = player.maxHp
+    applyDot(player, 'burn', 20, 'a')
+
+    const effect = healAction(state, 40)
+    expect(effect.amount).toBe(0) // 实际恢复量
+    expect(player.hp).toBe(player.maxHp)
+    expect(effect.cleansedBurn).toBeCloseTo(2, 6)
+    expect(dotStacksOf(player, 'burn')).toBeCloseTo(18, 6)
+  })
+
+  it('预算超过池子：只清池子里的层数，不会出现负层数', () => {
+    const { state, player } = setup()
+    applyDot(player, 'burn', 3, 'a')
+
+    const effect = healAction(state, 1000) // 预算 50 层远大于池子 3 层
+    expect(effect.cleansedBurn).toBe(3)
+    expect(player.dots).toHaveLength(0)
+    expect(player.hp).toBe(300) // 实际恢复量受 maxHp 截断
+  })
+
+  it('灼烧与剧毒各用独立预算（互不挤占）', () => {
+    const { state, player } = setup()
+    applyDot(player, 'burn', 10, 'a')
+    applyDot(player, 'poison', 10, 'b')
+
+    const effect = healAction(state, 40) // 预算 2 层：两种各清 2
+    expect(effect.cleansedBurn).toBeCloseTo(2, 6)
+    expect(effect.cleansedPoison).toBeCloseTo(2, 6)
+    expect(dotStacksOf(player, 'burn')).toBeCloseTo(8, 6)
+    expect(dotStacksOf(player, 'poison')).toBeCloseTo(8, 6)
+  })
+
+  it('结算入口拒绝表达式算出的负治疗量：先记 error 再抛错，血量与层数都不动', () => {
+    const card: Card = {
+      id: 'negativeHealer',
+      name: 'negativeHealer',
+      version: 1,
+      size: 'small',
+      cooldown: 300,
+      rarity: 'common',
+      stats: { heal: -5 },
+    }
+    const state = createBattleState({
+      seed: 1,
+      playerAName: 'A',
+      playerBName: 'B',
+      boardA: [{ card, slot: 1 }],
+      boardB: [],
+    })
+    const player = state.players[1]
+    player.hp = 200
+    player.maxHp = 300
+    applyDot(player, 'burn', 4, 'src')
+    const self = player.board[0]
+    if (self === undefined) throw new Error('测试装配错误：A 方应有第 1 张卡')
+
+    expect(() =>
+      applyAction(
+        state,
+        { do: 'heal_player', target: 'own_player', amount: { ref: 'self.heal' } },
+        evalContextOf(state, self),
+      ),
+    ).toThrow(/治疗量不能为负/)
+
+    const negative = state.messages.filter((message) => message.code === 'heal.negative_amount')
+    expect(negative).toHaveLength(1)
+    expect(negative[0]?.level).toBe('error')
+    expect(player.hp).toBe(200)
+    expect(player.dots).toHaveLength(1)
+    expect(dotStacksOf(player, 'burn')).toBe(4)
   })
 })

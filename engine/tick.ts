@@ -814,6 +814,7 @@ function applyAll(
   }
 
   const log: ActionLog = {
+    cs: state.timeCs,
     tick: pending.tick,
     actorSide: pending.actorSide,
     actor: pending.actor,
@@ -902,7 +903,7 @@ function applyAll(
   }
 
   // 治疗：**满血 0 治疗也算一次发生**，故不看 `amount`（与伤害事件的口径刻意不同）。
-  // `cleansed_burn` / `cleansed_poison` = 本次治疗按 `实际恢复量 × 0.05` 真正清掉的层数。
+  // `cleansed_burn` / `cleansed_poison` = 本次治疗按 `声明治疗量 × 0.05` 真正清掉的层数。
   for (const effect of effects) {
     if (effect.kind !== 'heal') continue
     const healVars: MutableEventVars = {
@@ -1193,6 +1194,7 @@ export function runBattle(options: BattleOptions): BattleResult {
       if (state.finished) break
       ordinalRef.value += 1
       const stopped = advanceDotsAndCheck(state, queue, emit, {
+        cs: state.timeCs,
         tick: state.triggerFrame,
         actorSide: side,
         actor: `持续效果:${(effect.dots ?? ['unknown']).join('+')}`,

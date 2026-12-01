@@ -900,6 +900,38 @@ describe('事件参数校验（{ var: ... }）', () => {
     expect(issues.some((issue) => issue.suggestion?.includes('slot_index') === true)).toBe(true)
   })
 
+  it('状态事件只给 duration / 充能事件只给 amount（与广播表一致）', () => {
+    // on_card_frozen 广播 duration，不广播 amount
+    const frozen = passiveCardYaml(
+      'on_card_frozen',
+      `      cmp: gte
+      left: { var: amount }
+      right: 0`,
+      '{ var: duration }',
+    )
+    const frozenParsed = parseCard(frozen)
+    expect(
+      errorsOf(validateCard(frozenParsed.dto, frozenParsed.ctx, { fileName: 'c1' })).some((issue) =>
+        issue.message.includes('事件参数 amount 不存在'),
+      ),
+    ).toBe(true)
+
+    // on_card_charged 广播 amount，不广播 duration
+    const charged = passiveCardYaml(
+      'on_card_charged',
+      `      cmp: gte
+      left: { var: duration }
+      right: 0`,
+      '{ var: amount }',
+    )
+    const chargedParsed = parseCard(charged)
+    expect(
+      errorsOf(validateCard(chargedParsed.dto, chargedParsed.ctx, { fileName: 'c1' })).some((issue) =>
+        issue.message.includes('事件参数 duration 不存在'),
+      ),
+    ).toBe(true)
+  })
+
   it('点号字段不合法 / 对非引用型参数取属性 ⇒ error', () => {
     const badField = passiveCardYaml(
       'on_player_damaged',
@@ -1195,6 +1227,14 @@ describe('校验码细分（码级断言）', () => {
     expect(codesOfCard(yaml)).toContain('card.stats.unknown_key')
   })
 
+  it('active 能力写 condition ⇒ card.ability.active_has_condition', () => {
+    const yaml = CARD_YAML.replace(
+      '    kind: active\n',
+      '    kind: active\n    condition: { cmp: gt, left: { ref: self.atk }, right: 0 }\n',
+    )
+    expect(codesOfCard(yaml)).toContain('card.ability.active_has_condition')
+  })
+
   it('同卡附魔 id 重复 ⇒ card.enchant.duplicate', () => {
     const yaml = `${CARD_YAML}enchantments:
   - id: aegis
@@ -1224,6 +1264,33 @@ abilities:
         amount: self.atk
 `
     expect(codesOfCard(yaml)).toContain('card.action.no_target')
+  })
+
+  it('do: heal_player + 负字面量 amount ⇒ card.action.heal_amount_negative（error，不再发字面量 warn）', () => {
+    const yaml = `id: c1
+name: 试验卡
+version: 1
+size: small
+cooldown: 1.50
+rarity: bronze
+stats:
+  atk: 10
+abilities:
+  - id: 1
+    kind: active
+    actions:
+      - do: heal_player
+        target: own_player
+        amount: -5
+`
+    const { dto, ctx } = parseCard(yaml)
+    const issues = validateCard(dto, ctx, { fileName: 'c1' })
+    const negative = issues.filter((issue) => issue.code === 'card.action.heal_amount_negative')
+    expect(negative).toHaveLength(1)
+    expect(negative[0]?.severity).toBe('error')
+    expect(negative[0]?.path).toBe('abilities[0].actions[0].amount')
+    // 负值只报 error：同一条动作不再重复发"效果数额写成字面量"的 warn
+    expect(issues.some((issue) => issue.message.includes('字面量'))).toBe(false)
   })
 
   it('stats 整表可以省略（atk 不再必填），映射为空表', () => {

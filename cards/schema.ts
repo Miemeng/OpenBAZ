@@ -145,10 +145,12 @@ const EVENT_PARAMS: Readonly<Record<string, readonly string[]>> = {
   on_shield_broken: ['player', 'overflow'],
   on_card_destroyed: ['card', 'slot_index'],
   on_card_repaired: ['card', 'slot_index'],
-  on_card_frozen: ['card', 'duration', 'amount'],
-  on_card_hasted: ['card', 'duration', 'amount'],
-  on_card_slowed: ['card', 'duration', 'amount'],
-  on_card_charged: ['card', 'duration', 'amount'],
+  // 状态类事件：引擎只广播 `duration`（秒）；`amount` 不属于它们
+  on_card_frozen: ['card', 'duration'],
+  on_card_hasted: ['card', 'duration'],
+  on_card_slowed: ['card', 'duration'],
+  // 充能事件：引擎只广播 `amount`（秒）；`duration` 不属于它
+  on_card_charged: ['card', 'amount'],
   on_burn_tick: ['player', 'stacks', 'damage'],
   on_poison_tick: ['player', 'stacks', 'damage'],
   on_regen_tick: ['player', 'stacks', 'heal'],
@@ -749,7 +751,7 @@ function suggestForPath(path: string): string | undefined {
     return 'enchantments 是**附魔目录**：每项写 { id, aura?, stats?, actions? }，至少写一块；id 卡内唯一'
   }
   if (path.endsWith('.do') || path === 'do') {
-    return '动作原语取封闭词表；`enchant` 已登记但实现搁置，本轮直接拒绝'
+    return '动作原语取封闭词表（9 个：deal_damage / heal_player / gain_stat / shield / apply_status / charge / destroy / repair / enchant）'
   }
   if (path.endsWith('.target') || path === 'target') {
     return '选择器取 13 条封闭缩写或查询对象；作用于自身写 target: self'
@@ -1275,8 +1277,21 @@ function checkAction(
 
   // 效果数额字面量政策
   if (typeof action.amount === 'number') {
+    // 负的治疗量没有意义（要造成伤害请用 deal_damage）⇒ 报 error，且不再重复发"写成字面量"的 warn
+    const negativeHeal = action.do === 'heal_player' && action.amount < 0
+    if (negativeHeal) {
+      issues.push(
+        problem(
+          LOAD_ERROR_CODES.cardActionHealAmountNegative,
+          `heal_player 的治疗量不能为负（${action.amount}）`,
+          ctx,
+          [...path, 'amount'],
+          { suggestion: '治疗量必须 ≥ 0；要造成伤害请用 deal_damage' },
+        ),
+      )
+    }
     const isDotLayers = action.do === 'gain_stat' && action.stat !== undefined && DOT_STAT_SET.has(action.stat)
-    if (EFFECT_AMOUNT_PRIMITIVES.includes(action.do) || isDotLayers) {
+    if (!negativeHeal && (EFFECT_AMOUNT_PRIMITIVES.includes(action.do) || isDotLayers)) {
       issues.push(
         problem(
           LOAD_ERROR_CODES.schemaInvalid,
@@ -1590,8 +1605,19 @@ function checkAbility(
         }),
       )
     }
+    if (ability.condition !== undefined) {
+      issues.push(
+        problem(
+          LOAD_ERROR_CODES.cardAbilityActiveHasCondition,
+          'active 能力不得写 condition',
+          ctx,
+          [...path, 'condition'],
+          { suggestion: '：主动条目没有条件；要"满足条件才结算"请写成 passive + trigger' },
+        ),
+      )
+    }
   }
-  if (ability.condition !== undefined) {
+  if (ability.condition !== undefined && ability.kind === 'passive') {
     checkCondition(ability.condition, ctx, [...path, 'condition'], issues, definedStats, abilityParamNames(ability))
   }
   for (const [index, action] of ability.actions.entries()) {

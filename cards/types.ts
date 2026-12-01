@@ -74,6 +74,8 @@ export const LOAD_ERROR_CODES = {
   cardAbilityPassiveNoTrigger: 'card.ability.passive_no_trigger',
   /** 卡牌：`kind: active` 的能力写了 `trigger`。 */
   cardAbilityActiveHasTrigger: 'card.ability.active_has_trigger',
+  /** 卡牌：`kind: active` 的能力写了 `condition`（主动条目没有条件，要条件请写被动）。 */
+  cardAbilityActiveHasCondition: 'card.ability.active_has_condition',
   /** 卡牌 / 技能：写了一个**引擎还没广播**的时机词（契约已定、实现未接）。 */
   cardAbilityEventNotBroadcast: 'card.ability.event_not_broadcast',
   /** 卡牌：同一张卡里附魔 id 重复。 */
@@ -116,6 +118,8 @@ export const LOAD_ERROR_CODES = {
   cardActionStatusMisplaced: 'card.action.status_misplaced',
   /** `duration` 只在 `gain_stat` + 玩家 + DOT 通道下允许。 */
   cardActionDurationNotAllowed: 'card.action.duration_not_allowed',
+  /** 卡牌：`do: heal_player` 的 `amount` 字面量为负。 */
+  cardActionHealAmountNegative: 'card.action.heal_amount_negative',
   /** 写了引擎尚未落地的通道参数（`enter` / `exit` 一类）。 */
   cardActionChannelUnimplemented: 'card.action.channel_unimplemented',
 

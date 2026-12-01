@@ -13,7 +13,7 @@
 // - 普通伤害 1 点护盾抵御 1 点；
 // - 灼烧伤害每点护盾抵御 2 点（即 1 盾抵 2 伤，见 damageOverTime 的 burn 分支）；
 // - 剧毒伤害无视护盾；
-// - heal_player：X 治疗清除 0.05X 层灼烧与 0.05X 层剧毒。
+// - heal_player：声明治疗量 X 分别清除 0.05X 层灼烧与 0.05X 层剧毒（同种类先聚合、各扣一次）。
 
 // 本文件只做"对状态施加影响"，**不判定胜负**——胜负在 tick.ts 的 checkOutcome（见该文件注释）。
 import {
@@ -27,7 +27,7 @@ import {
   syncActionBarPeriod,
 } from './state.ts'
 import { selectTargets, type Selection } from './selectors.ts'
-import { recordSelectorMismatch } from './messages.ts'
+import { recordMessage, recordSelectorMismatch } from './messages.ts'
 // ActionEffect 定义在 types.ts（公共契约），此处再导出，保持 `from './primitives.ts'` 的旧写法可用
 export type { ActionEffect } from './types.ts'
 import type {
@@ -107,10 +107,18 @@ export function applyDot(
 }
 
 /**
+ * 净化持续效果的比例：**声明治疗量 × 0.05** = 本次净化预算。
+ *
+ * 引擎内常量（不走 YAML 配置）。
+ */
+const CLEANSE_RATIO = 0.05
+
+/**
  * 一次治疗结算的结果。
  *
- * `healed` = **实际恢复量**（满血时为 0）；`cleansedBurn` / `cleansedPoison` = 本次真正清掉的层数
- * （按 `healed × 0.05` 上限截断，层数本身可带小数，故这两个量也可能是小数）。
+ * `healed` = **实际恢复量**（满血时为 0）；`cleansedBurn` / `cleansedPoison` = 本次**真正清掉**的层数
+ * —— 预算按**声明治疗量 × 0.05** 算，灼烧与剧毒**各自聚合成一个池子、各扣一次预算**
+ * （与实例个数无关）；池子不够时清掉的就是池子的全部层数。层数本身可带小数，故这两个量也可能是小数。
  */
 export interface HealOutcome {
   readonly healed: number
@@ -118,30 +126,55 @@ export interface HealOutcome {
   readonly cleansedPoison: number
 }
 
-/** 治疗：不超 maxHp；并按 0.05 比例清除灼烧与剧毒层数 */
+/**
+ * 治疗：血量不超 `maxHp`；并按**声明治疗量**的 0.05 净化灼烧与剧毒。
+ *
+ * 净化口径：
+ * - 预算 = `max(声明治疗量, 0) × 0.05`，**与实际恢复量无关** ⇒ 满血也照常净化；
+ * - 灼烧 / 剧毒**各用同一份预算、互不挤占**；
+ * - 同种类先**聚合**：`min(Σ 层数, 预算)` 即该种类清掉的层数，剩余层数按
+ *   `(Σ − 清掉) ÷ Σ` **逐实例等比缩放**（与实例顺序无关，结果确定）。
+ *
+ * 层数低于 `DOT_MIN_STACKS` 的实例在结算后被移除。
+ *
+ * @param amount **声明治疗量**（调用方求值出的数额，可能大于实际恢复量）
+ */
 export function healPlayerState(player: PlayerState, amount: number): HealOutcome {
   const healed = Math.min(amount, Math.max(player.maxHp - player.hp, 0))
   player.hp += healed
-  const cleanse = healed * 0.05
-  let cleansedBurn = 0
-  let cleansedPoison = 0
-  for (const dot of player.dots) {
-    if (dot.kind !== 'burn' && dot.kind !== 'poison') continue
-    const before = dot.stacks
-    dot.stacks = Math.max(dot.stacks - cleanse, 0)
-    if (dot.kind === 'burn') cleansedBurn += before - dot.stacks
-    else cleansedPoison += before - dot.stacks
-  }
+  const budget = Math.max(amount, 0) * CLEANSE_RATIO
+  const cleansedBurn = cleanseDotKind(player, 'burn', budget)
+  const cleansedPoison = cleanseDotKind(player, 'poison', budget)
   const cleaned = player.dots.filter((dot) => dot.stacks >= DOT_MIN_STACKS)
   if (cleaned.length !== player.dots.length) player.dots = cleaned
   return { healed, cleansedBurn, cleansedPoison }
 }
 
 /**
+ * 按种类净化：该种类的全部实例先聚合成一个池子、扣**一次**预算，再等比缩放每个实例。
+ *
+ * @param budget 该种类可清的层数上限（同一份预算分别给灼烧与剧毒各用一次）
+ * @returns 该种类实际清掉的层数（池子不够时 = 池子的全部层数）
+ */
+function cleanseDotKind(player: PlayerState, kind: 'burn' | 'poison', budget: number): number {
+  let total = 0
+  for (const dot of player.dots) {
+    if (dot.kind === kind) total += dot.stacks
+  }
+  if (total <= 0) return 0
+  const removed = Math.min(total, budget)
+  const factor = (total - removed) / total
+  for (const dot of player.dots) {
+    if (dot.kind === kind) dot.stacks *= factor
+  }
+  return removed
+}
+
+/**
  * 持续效果跳变的回血路径：**只回血、不做净化**。
  *
  * 与《规则说明书》§18.5 一致 —— 再生（`regen`）的周期结算由引擎直接调用、跳过净化环节，
- * 故不会按 `healed × 0.05` 削减灼烧 / 剧毒层数（那是 `heal_player` 原语的口径）。
+ * 故不会按「声明治疗量 × 0.05」削减灼烧 / 剧毒层数（那是 `heal_player` 原语的口径）。
  *
  * @param amount 本次应恢复量（**整数**；净值结算时 = 毒 / 再生的净值）
  * @returns 实际恢复量（不超 `maxHp`；满血时为 0）
@@ -225,6 +258,24 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
     }
 
     case 'heal_player': {
+      // 声明治疗量为负 = 数据 / 表达式写错：**先记一条 error 级消息、再抛错中止对局**，
+      // 且抛错前不改动血量与持续效果（守卫放在目标循环之前）。
+      if (amount < 0) {
+        recordMessage(
+          state,
+          {
+            level: 'error',
+            code: 'heal.negative_amount',
+            tick: context.tick,
+            side: context.side,
+            ...(context.self === null ? {} : { actor: context.self.instanceId }),
+            where: { primitive: 'heal_player' },
+            data: { amount, primitive: 'heal_player' },
+          },
+          'error',
+        )
+        throw new Error(`治疗量不能为负：${amount}`)
+      }
       for (const side of selection.players) {
         const target = state.players[side]
         const outcome = healPlayerState(target, amount)

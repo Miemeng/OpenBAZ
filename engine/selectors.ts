@@ -136,9 +136,9 @@ function enemyOf(side: PlayerId): PlayerId {
   return side === 1 ? 2 : 1
 }
 
-/** 某方场上未失效的卡（按 slot 升序 = 加载顺序） */
-function ownCards(state: BattleState, side: PlayerId): BoardCard[] {
-  return activeCards(state.players[side].board)
+/** 某方场上**全部**卡（含失效；按 slot 升序）—— `destroyed` 过滤留在候选池之后统一做 */
+function allCards(state: BattleState, side: PlayerId): BoardCard[] {
+  return [...state.players[side].board].sort((left, right) => left.slot - right.slot)
 }
 
 /** 双方存活玩家（**不含已败方** `hp ≤ 0`，；顺序恒为 1 → 2） */
@@ -161,8 +161,8 @@ function candidatesOf(query: SelectorQuery, context: SelectContext, side: Player
   }
 
   const cards = whose === 'both'
-    ? [...ownCards(context.state, 1), ...ownCards(context.state, 2)]
-    : ownCards(context.state, whose === 'own' ? side : enemyOf(side))
+    ? [...allCards(context.state, 1), ...allCards(context.state, 2)]
+    : allCards(context.state, whose === 'own' ? side : enemyOf(side))
   return { cards, players: [] }
 }
 

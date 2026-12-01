@@ -2,7 +2,7 @@
   "name": "openbaz",
   "version": "0.1.0",
   "private": true,
-  "description": "异步自走棋卡牌模拟器 — 单包，非 monorepo",
+  "description": "DIY自走棋OpenBaz",
   "author": "OpenBaz",
   "type": "module",
   "main": "desktop/main.cjs",
@@ -31,7 +31,9 @@
     "sim:validate": "node simulator/validate.ts",
     "desktop:host": "vite build --config vite.desktop.config.ts",
     "desktop:start": "npm run build:web && npm run desktop:host && electron .",
-    "desktop:pack": "npm run build:web && npm run desktop:host && electron-builder --win"
+    "icon": "node tools/make-icon.mjs",
+    "desktop:pack": "npm run icon && npm run build:web && npm run desktop:host && electron-builder --win",
+    "desktop:pack:cn": "set ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/&& set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/&& npm run desktop:pack"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -56,6 +58,7 @@
   "build": {
     "appId": "app.openbaz.desktop",
     "productName": "OpenBaz",
+    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
@@ -70,9 +73,14 @@
       {
         "from": "packs/base",
         "to": "packs/base"
+      },
+      {
+        "from": "tutorial",
+        "to": "tutorial"
       }
     ],
     "win": {
+      "icon": "build/icon.png",
       "target": [
         "portable",
         "nsis"

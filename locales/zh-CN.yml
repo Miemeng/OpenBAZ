@@ -9,7 +9,7 @@
 # 占位符：`{参数名}` 取自 `LogMessage.data`；`{value}` 是**派生参数**（光环增减量的带符号显示，
 #         由 `engine/log.ts` 现算：平铺 `+3` / `-2`，倍率 `×1.5`）。
 #
-# 本批（批 67-A）只收**引擎的 7 条消息码**；界面文案与数据文案（卡名 / 描述）在后续批次接入。
+# 本文件收**引擎的 8 条消息码**；界面文案与数据文案（卡名 / 描述）在后续批次接入。
 lang: zh-CN
 messages:
   skill.no_trigger_no_aura: "技能 {skill} 既没有触发器（trigger）也没有光环（aura），整局不会有任何结算"
@@ -19,3 +19,4 @@ messages:
   aura.entered: "光环生效：{target_name} 的 {stat} {value}"
   aura.exited: "光环退场：{target_name} 的 {stat} {value}"
   stack_limit.truncated: "{stat} 已达层数上限 {limit}，本次叠加被截断"
+  heal.negative_amount: "治疗量不能为负：{amount}（对局已中止）"

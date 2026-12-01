@@ -37,26 +37,36 @@ function dataRoots() {
 }
 
 /**
- * 首次启动准备：建目录 + 把内置包拷进 `userData/packs/<name>`。
+ * 首次启动准备：建目录 + 把内置包拷进 `userData/packs/<name>`，并把随包分发的教程拷到
+ * `userData/tutorial`（玩家在数据目录里就能直接翻，绿色版也不用去临时目录找）。
  * - 默认只种 **`base`**（AI.5：测试包不随安装包分发）；
  * - `OPENBAZ_SEED_TEST=1` 时**连 `test` 一起种** —— 内测期想看满卡组时用，不影响正式分发。
- * 已存在就不动（**不覆盖玩家改过的包**）。
+ * 已存在就不动（**不覆盖玩家改过的包 / 教程**）。
  */
 async function seedData() {
   const roots = dataRoots()
   await fsp.mkdir(roots.packs, { recursive: true })
   await fsp.mkdir(roots.decks, { recursive: true })
-  // 内置包来源：开发期 = 仓库根；打包后 = `resources/packs`（extraResources，放在 asar 外面，
+  // 内置资源来源：开发期 = 仓库根；打包后 = `resources/`（extraResources，放在 asar 外面，
   // 因为 `fs.cp` 对 asar 内的虚拟文件不可靠）
-  const bundledRoot = app.isPackaged
+  const bundledPacks = app.isPackaged
     ? path.join(process.resourcesPath, 'packs')
     : path.join(app.getAppPath(), 'packs')
+  const bundledTutorial = app.isPackaged
+    ? path.join(process.resourcesPath, 'tutorial')
+    : path.join(app.getAppPath(), 'tutorial')
+
   const seeds = process.env.OPENBAZ_SEED_TEST === '1' ? ['base', 'test'] : ['base']
   for (const name of seeds) {
     const target = path.join(roots.packs, name)
-    const source = path.join(bundledRoot, name)
+    const source = path.join(bundledPacks, name)
     if (fs.existsSync(target) || !fs.existsSync(source)) continue
     await fsp.cp(source, target, { recursive: true })
+  }
+
+  const tutorialTarget = path.join(roots.base, 'tutorial')
+  if (!fs.existsSync(tutorialTarget) && fs.existsSync(bundledTutorial)) {
+    await fsp.cp(bundledTutorial, tutorialTarget, { recursive: true })
   }
 }
 

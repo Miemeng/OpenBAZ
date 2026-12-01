@@ -158,11 +158,11 @@ function sourceName(kind: ActionLog['sourceKind']): string {
 /**
  * 渲染一条日志为文本行。前缀统一为 `[t= 12|  2.4s]`，便于肉眼纵向对齐。
  *
- * 两级时钟：`log.tick` 是**触发帧序号**，故绝对时刻 = 触发帧 × TRIGGER_FRAME_CS。
+ * 两级时钟：`log.tick` 是触发帧序号，`log.cs` 是这条结算的真实全局时间（cs）；
+ * 秒数按 `log.cs` 渲染，故同一触发帧内不同处理点的日志时刻可区分。
  */
 export function formatAction(state: BattleState, log: ActionLog): string[] {
-  const absoluteCs = log.tick * TRIGGER_FRAME_CS
-  const header = `[t=${String(log.tick).padStart(3, ' ')}|${formatSeconds(csToSeconds(absoluteCs)).padStart(6, ' ')}] `
+  const header = `[t=${String(log.tick).padStart(3, ' ')}|${formatSeconds(csToSeconds(log.cs)).padStart(6, ' ')}] `
   const sideTag = `[${SIDE_SHORT[log.actorSide]}方]`
   const ordinal = log.sourceKind === 'dot' ? '' : `#${String(log.ordinal)} `
   const title = `${header}${sideTag} ${ordinal}${sourceName(log.sourceKind)}：${actorNameOf(state, log.actor)}`
@@ -294,6 +294,8 @@ export function messageText(message: LogMessage, locale?: LocaleTable): string {
       return `光环退场：${dataText(message, 'target_name')} 的 ${dataText(message, 'stat')} ${auraValueText(message)}`
     case 'stack_limit.truncated':
       return `${dataText(message, 'stat')} 已达层数上限 ${dataText(message, 'limit')}，本次叠加被截断`
+    case 'heal.negative_amount':
+      return `治疗量不能为负：${dataText(message, 'amount')}（对局已中止）`
   }
 }
 

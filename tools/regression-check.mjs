@@ -302,6 +302,19 @@ function main() {
   }
 
   const packageVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
+  // 非 --update：基准缺失 / 版本漂移一律失败（旧行为只警告 ⇒ 删掉基准也能"全部通过"）
+  if (!update && baseline === null) {
+    console.log(`🔴 基准文件不存在：${baselinePath}`)
+    console.log('   先在**确认行为正确**后跑 `npm run regression:update` 冻结基准；不要用"没有基准"当通过。')
+    process.exitCode = 1
+    return
+  }
+  if (!update && baseline !== null && baseline.packageVersion !== packageVersion) {
+    console.log(`🔴 基准版本与当前 package.json 不一致：基准 ${String(baseline.packageVersion)} / 当前 ${packageVersion}`)
+    console.log('   确认行为正确后跑 `npm run regression:update` 重冻（只对齐版本、hash 不应变化）。')
+    process.exitCode = 1
+    return
+  }
   const workDir = mkdtempSync(join(tmpdir(), 'openbaz-regression-'))
   const results = []
   let failed = false
@@ -344,11 +357,12 @@ function main() {
 
       const recorded = baseline?.scenarios?.[scenario.id]
       if (recorded === undefined) {
-        console.log(
-          update
-            ? '   （本轮将写入新基准）'
-            : '   ⚠️ 基准里没有这一条 —— 跑一次 --update 把它冻进去',
-        )
+        if (update) {
+          console.log('   （本轮将写入新基准）')
+        } else {
+          console.log('   🔴 基准里没有这一条 —— 新增场景必须重冻基准，不能按"通过"算')
+          failed = true
+        }
       } else if (recorded.sha256 !== outcome.hash) {
         console.log('   🔴 与基准**不一致**（要么是回退，要么是有意的口径变更）')
         console.log(`      基准 ${String(recorded.sha256).slice(0, 16)}… / 实际 ${String(outcome.hash).slice(0, 16)}…`)
@@ -402,6 +416,16 @@ function main() {
       console.log('=== 跨 seed 日志体比对（去掉「对局开始（seed = N）」头行）===')
       for (const line of crossSeedLines) console.log(line)
       console.log('')
+    }
+
+    // 非 --update：基准里多出来的场景条目 = 场景表与基准不同步，也算失败
+    if (!update && only === undefined && baseline !== null) {
+      const current = new Set(SCENARIOS.map((scenario) => scenario.id))
+      const extra = Object.keys(baseline.scenarios ?? {}).filter((id) => !current.has(id))
+      if (extra.length > 0) {
+        console.log(`🔴 基准里有当前场景表没有的条目：${extra.join(' / ')}（重跑 --update 清理）`)
+        failed = true
+      }
     }
 
     // ——— 冻结基准 —

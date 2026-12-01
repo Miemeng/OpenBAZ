@@ -100,6 +100,11 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
 
   const frames = run === null ? EMPTY_FRAMES : run.outcome.frames
   const total = frames.length
+  /**
+   * **唯一的显示帧索引**：结算态固定末帧、回放态跟游标 ——
+   * 棋盘 / 悬浮详情 / 行动条 / 本帧日志**全部只读它**，避免同一屏出现两帧的读数。
+   */
+  const displayIndex = phase === 'result' ? Math.max(0, total - 1) : replay.index
 
   /** 品阶显示口径表（颜色 / 名称 / 卡框 id）—— 卡面与悬浮窗都用它 */
   const rarityTable = useMemo(() => collectRarities(packs), [packs])
@@ -115,9 +120,9 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
   const currentFrameCard = useCallback(
     (instanceId: string | null): FrameCard | undefined => {
       if (instanceId === null) return undefined
-      return frames[replay.index]?.cards.find((card) => card.instanceId === instanceId)
+      return frames[displayIndex]?.cards.find((card) => card.instanceId === instanceId)
     },
-    [frames, replay.index],
+    [frames, displayIndex],
   )
 
   /** 组装视图：**四区口径全在 `state/cardDetail.ts`**，这里只负责取数据（品阶名 / 归属 / 效果回显） */
@@ -137,7 +142,7 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
         // 编辑态没有帧快照 ⇒ 附魔 id 由调用方（`BoardRow` 的悬停）带过来
         ...(enchantId === undefined ? {} : { enchantId }),
         // 回放态沿用 `replay.ts` 的口径（冰冻向前借周期）；编辑态交给数据层让引擎算基础周期
-        gauge: frame === undefined ? undefined : gaugeViewOf(frames, replay.index, frame),
+        gauge: frame === undefined ? undefined : gaugeViewOf(frames, displayIndex, frame),
         effectLines: registry.summary(card.id),
         // 结构化行 ⇒ 效果区按 `kind` 分组，不再靠中文前缀（AG.6 = A）
         effects: registry.summaryLines(card.id),
@@ -146,7 +151,7 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
         ownerLabel,
       })
     },
-    [rarityTable, registry, frames, replay.index],
+    [rarityTable, registry, frames, displayIndex],
   )
 
   const detailApi = useMemo<CardDetailApi>(
@@ -419,21 +424,19 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
   /** 当前帧的动作日志（用引擎自己的 `formatAction` 渲染 —— 前端不解析文本、不另写文案） */
   const frameLines = useMemo((): readonly string[] => {
     if (run === null) return []
-    const frame = frames[replay.index]
+    const frame = frames[displayIndex]
     if (frame === undefined) return []
     return run.outcome.log
       .filter((entry) => entry.tick === frame.triggerFrame)
       .flatMap((entry) => formatAction(run.outcome.state, entry))
-  }, [run, frames, replay.index])
+  }, [run, frames, displayIndex])
 
   /* ---------------- 渲染 ---------------- */
 
   // **回放 / 结算共用一套版面（3.2 步 · F1 = A）**：左边棋盘 + 控制条，右边**固定宽右栏** ——
   // 回放填"本帧动作日志"、结算填"终局读数 + 完整日志"。左栏（卡源 + 编辑栏）只在摆盘态出现。
   if ((phase === 'replay' || phase === 'result') && run !== null && sideLooks !== null) {
-    const lastIndex = Math.max(0, frames.length - 1)
-    const index = phase === 'result' ? lastIndex : replay.index
-    const frame = frames[index]
+    const frame = frames[displayIndex]
     // **补帧系数**：播放中按"帧内余量"插值（画面 60fps 平滑），暂停 / 步进 / 结算时恒为 0
     // ⇒ 停在任意帧时画面严格等于 `frames[i]`（逐帧一致仍可验证）。
     const fraction = phase === 'replay' && replay.playing ? frameFraction(replay) : 0
@@ -455,7 +458,7 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
           <div className="replay-main">
             <BattleView
               frames={frames}
-              index={index}
+              index={displayIndex}
               fraction={fraction}
               sides={sideLooks}
               cardOf={cardOf}

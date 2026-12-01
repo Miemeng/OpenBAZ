@@ -5,8 +5,8 @@
 //      组件树其余部分只消费结果 —— 将来换宿主只改 `client/data/` 这一层；
 //   ② 取数放 `useEffect` 是对的（它是"与外部世界同步"）；而 **`runBattle` 这类引擎调用只允许出现在
 //      事件处理里** —— 两者别混为一谈；
-//   ③ **加载失败与校验错误都不阻塞 UI**：`errors` 直接进状态栏清单；"失败不覆盖旧版本"
-//      是读取层已保证的行为。
+//   ③ **加载失败与校验错误都不阻塞 UI**：`issues` 直接进状态栏清单；**失败不覆盖旧版本** ——
+//      只有"本次没有任何 error"才提交新快照（`replaceAll`），否则保留上一次成功加载的注册表。
 
 // 编辑态草稿放在**本组件**（不在 `SimulateBoard` 里）：切 tab 不该丢摆盘（草稿只活在内存里）。
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -38,6 +38,7 @@ function issueText(issue: ValidationError): string {
 export function App() {
   const registry = useMemo(() => new CardRegistry(), [])
   const [state, setState] = useState<LoadState>({ status: 'loading' })
+  const [issues, setIssues] = useState<readonly ValidationError[]>([])
   const [tab, setTab] = useState<Tab>('library')
   const [draft, setDraft] = useState<SimulateDraft>(EMPTY_DRAFT)
 
@@ -46,8 +47,18 @@ export function App() {
     setState({ status: 'loading' })
     try {
       const result = await packSource.load()
-      registry.replaceAll(result.packs)
-      setState({ status: 'ready', result })
+      setIssues(result.errors)
+      const fatal = result.errors.some((issue) => (issue.severity ?? 'error') === 'error')
+      if (!fatal) {
+        registry.replaceAll(result.packs)
+        setState({ status: 'ready', result })
+      } else {
+        // 有 error ⇒ **不提交**这次结果（黄金法则 6：失败不覆盖已注册的旧版本）；
+        // 首次加载就失败时给一个空卡池 + 问题清单，避免界面永远停在 loading。
+        setState((previous) =>
+          previous.status === 'ready' ? previous : { status: 'ready', result: { packs: [], errors: result.errors } },
+        )
+      }
     } catch (error) {
       setState({ status: 'failed', message: error instanceof Error ? error.message : String(error) })
     }
@@ -58,7 +69,7 @@ export function App() {
   }, [load])
 
   const rows = useMemo(() => (state.status === 'ready' ? buildRows(state.result.packs) : []), [state])
-  const errors = state.status === 'ready' ? state.result.errors : []
+  const errors = issues
 
   return (
     <div className="app">

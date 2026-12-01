@@ -1,6 +1,6 @@
 {
   "note": "确定性回归基准 —— 由 `node tools/regression-check.mjs --update` 生成。口径有意变更后才能重跑 --update，并须在登记。",
-  "packageVersion": "0.0.0",
+  "packageVersion": "0.1.0",
   "scenarios": {
     "tutorial-deck-seed42": {
       "args": [
@@ -14,7 +14,7 @@
         "--seed",
         "42"
       ],
-      "sha256": "edceb22e51579da345aeca9703e08ef3aa55cea76fdad89647735dc1dea44b25",
+      "sha256": "2f7e2df92658ab14473cf1290f517b4420204aff0433d910d0f3b8041949fdf8",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=725 全局帧=14500（145.00s）===",
@@ -33,7 +33,7 @@
         "--seed",
         "1"
       ],
-      "sha256": "65ba0b6501e18c4d0349e2e757fbc5301ab7cdfa27cf036fdf86809e5a492fe4",
+      "sha256": "9e230812cafb93f0eaae45a810042980056f2a035a6e295da1f32ee38e59bd43",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=725 全局帧=14500（145.00s）===",
@@ -52,7 +52,7 @@
         "--seed",
         "20261005"
       ],
-      "sha256": "573e0be06513d920da11742c9a8d29e1658b5eff841a4b04b66960bd09d70abf",
+      "sha256": "7f9db756bf2842eda282cf3d81529e1e77b9157a22284080076e5fb22e97637e",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=725 全局帧=14500（145.00s）===",
@@ -69,7 +69,7 @@
         "--seed",
         "42"
       ],
-      "sha256": "bb5c1c1c093cddcc7af78d408981f4506381724febdbf9967c336c88f166842a",
+      "sha256": "3e7c1d8a3612f42c435f3a2eadfea641a9b108b4dd72105d619bd8ab50223b9b",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=75 全局帧=1500（15.00s）===",
@@ -86,7 +86,7 @@
         "--seed",
         "7"
       ],
-      "sha256": "6e653c7e861d4c6b801a6491989941a7dda5ee56f09ce4e326b0c5cce60995b9",
+      "sha256": "f79d399f8912573bcc0590be11060ed9bf4cf5140af77959c244e773a4a8db9b",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=80 全局帧=1600（16.00s）===",
