@@ -36,6 +36,10 @@ Thumbs.db
 .vscode/*
 !.vscode/settings.json
 
+# 本机 Agent 技能与安装记录
+/.agents/
+/skills-lock.json
+
 # 注意：packs/（唯一数据根）· drafts/ · decks/ · card_values.yml 是**工作区数据，必须入库**
 #      不要把它们当作构建产物忽略掉。顶层 skills/ · heroes/ · rarities.yml 已按单一数据根作废。
 #      对外教程与 YAML 模板放 tutorial/（**入库**）；内部设计文档在 docs/（**暂不入库**）。
