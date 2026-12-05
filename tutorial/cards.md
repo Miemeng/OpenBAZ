@@ -67,7 +67,7 @@ abilities:
 |---|---|---|
 | `id` | ✅ | 首字符字母，其余字母 / 数字 / 下划线（可驼峰）；**必须与文件名一致**，全局唯一 |
 | `name` | ✅ | 显示名。也可写成多语言映射：`name: { 'zh-CN': 我的剑, en: My Sword }` |
-| `version` | ✅ | 从 1 开始；**改了任何字段就 +1**（旧版本不会被覆盖，注册表按版本隔离） |
+| `version` | ✅ | 从 1 开始。**改了任何字段就 +1**，成功重载后卡牌库使用本次读到的定义 |
 | `size` | ✅ | `small` = 占 1 格 / `medium` = 2 格 / `large` = 3 格（每方共 10 格） |
 | `cooldown` | ✅ | 行动条充满需要的**秒数**；`-1` = 纯被动 / 纯光环，不进行动条 |
 | `rarity` | ✅ | 品阶 id，内置 `bronze` / `silver` / `gold` / `diamond`（也可自定义，见 packs.md） |
@@ -175,7 +175,7 @@ abilities:
         target: self
 ```
 
-想做"每 3 次行动才结算一次"或"一次满条打两轮"，用 `everyN` / `multicast`，见 advanced.md。
+用 `everyN` 配每隔几个实际释放轮次结算一次的效果，用 `multicast` 配一次满条的释放轮数。见 [进阶教程](advanced.md)。
 
 ## 7. 四个最常见的错
 

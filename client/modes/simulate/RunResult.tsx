@@ -19,6 +19,8 @@ interface RunResultProps {
   /** 本局实际使用的种子（跑完回显在输入框里，这里再显示一次便于对照） */
   readonly seed: number
   readonly victory: 'hp' | 'timeout' | 'none'
+  /** AO.2：`draw` 为真时可能是双杀（`victory: 'hp'`）或超时（`victory: 'timeout'`） */
+  readonly draw: boolean
   readonly winnerName: string
   readonly players: readonly RunPlayer[]
   readonly triggerFrame: number
@@ -35,6 +37,7 @@ interface RunResultProps {
 export function RunResult({
   seed,
   victory,
+  draw,
   winnerName,
   players,
   triggerFrame,
@@ -47,15 +50,21 @@ export function RunResult({
 }: RunResultProps) {
   const reason =
     victory === 'timeout'
-      ? `到达 MAX_TIME = ${MAX_TIME_SECONDS.toFixed(2)}s（超时判平局，平局判发起方获胜）`
-      : victory === 'hp'
-        ? '血量归零'
-        : '未判定'
+      ? `到达 MAX_TIME = ${MAX_TIME_SECONDS.toFixed(2)}s（按平局判发起方胜）`
+      : draw
+        ? '双方同时归零'
+        : victory === 'hp'
+          ? '血量归零'
+          : '未判定'
+
+  const tied = draw || victory === 'timeout'
 
   return (
     <section className="run-result">
       <header className="run-result-head">
-        <h3>{winnerName} 获胜</h3>
+        <h3>
+          {winnerName} 获胜{tied ? '（平局）' : ''}
+        </h3>
         <span className="hint">{reason}</span>
         <div className="run-result-actions">
           {onReplay !== undefined && (

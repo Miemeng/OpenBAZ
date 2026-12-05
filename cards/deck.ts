@@ -187,10 +187,10 @@ export function validateDeck(
         )
       }
     }
-    // 阵容覆盖数值（C5）：`speed` / `cdp` **禁写** —— 速度只有状态系数、冷却百分比是行动周期参数，
-    // 两者都不属于"卡面基础层"；允许覆盖会让行动周期随阵容漂移（时序不确定性）。
+    // 阵容覆盖数值（AL.2 第 109 组）：`speed` **禁写**（只有卡面 × 状态系数两条渠道，避免时序漂移）；
+    // `cdp` 自第 109 组起允许按阵容覆盖（百分点相加），其余 stats 照旧可覆盖。
     for (const key of Object.keys(entry.stats ?? {})) {
-      if (key === 'speed' || key === 'cdp') {
+      if (key === 'speed') {
         issues.push(
           problem(
             'deck.stats.forbidden_key',
@@ -199,7 +199,7 @@ export function validateDeck(
             ['cards', index, 'stats', key],
             {
               suggestion:
-                'speed / cdp 不属于可覆盖的卡面基础层；要调速请改卡面 cooldown（或走加速 / 减速状态）',
+                'speed 只接受卡面 stats.speed 与加速 / 减速状态；要调速请改卡面 cooldown 或走状态',
             },
           ),
         )

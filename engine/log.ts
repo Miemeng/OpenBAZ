@@ -81,7 +81,9 @@ function effectText(state: BattleState, effect: ActionEffect): string {
     const absorbed = effect.absorbed > 0 ? `护盾吸收 ${String(effect.absorbed)}、` : ''
     // 持续效果造成的伤害（灼烧 / 剧毒 / 毒与再生的净值）标注来源，与主动/被动效果直接造成的伤害区分
     const dotTag = effect.dots === undefined ? '' : `${dotSettlementName(effect.dots)}：`
-    return `→ ${targetName}，${dotTag}${absorbed}血量 -${String(effect.amount)}（剩余 ${String(effect.hpAfter)}）${dotParts(effect)}`
+    // 暴击是**直接伤害**的属性：持续效果永远不暴击，故 `critTag` 只在 `critical === true` 时出现
+    const critTag = effect.critical === true ? '暴击 ' : ''
+    return `→ ${targetName}，${dotTag}${absorbed}${critTag}血量 -${String(effect.amount)}（剩余 ${String(effect.hpAfter)}）${dotParts(effect)}`
   }
   if (effect.kind === 'heal') {
     const dotTag = effect.dots === undefined ? '' : `${dotSettlementName(effect.dots)}：`
@@ -292,8 +294,6 @@ export function messageText(message: LogMessage, locale?: LocaleTable): string {
       return `光环生效：${dataText(message, 'target_name')} 的 ${dataText(message, 'stat')} ${auraValueText(message)}`
     case 'aura.exited':
       return `光环退场：${dataText(message, 'target_name')} 的 ${dataText(message, 'stat')} ${auraValueText(message)}`
-    case 'stack_limit.truncated':
-      return `${dataText(message, 'stat')} 已达层数上限 ${dataText(message, 'limit')}，本次叠加被截断`
     case 'heal.negative_amount':
       return `治疗量不能为负：${dataText(message, 'amount')}（对局已中止）`
   }

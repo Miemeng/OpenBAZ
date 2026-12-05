@@ -1,13 +1,14 @@
-// 动作原语——封闭词表，8 个原语
+// 动作原语——封闭词表，9 个原语
 
 //   deal_damage    造成伤害   { target, amount }
 //   heal_player    治疗       { target, amount }
-//   shield        护盾       { target, amount, duration? }
-//   gain_stat      属性增减   { stat, amount, duration?, stackLimit?, target }
-//   apply_status   卡牌状态   { target, status, duration }
+//   shield        护盾       { target, amount }
+//   gain_stat      属性增减   { stat, amount, duration?, target }
+//   apply_status   卡牌状态   { target, status, seconds }
 //   charge        充能       { target, seconds }
 //   destroy       失效       { target }
 //   repair        修复       { target }
+//   enchant       附魔       { enchant, target }
 
 // 伤害口径：
 // - 普通伤害 1 点护盾抵御 1 点；
@@ -20,7 +21,9 @@ import {
   BURN_DECAY_RATIO,
   DOT_MIN_STACKS,
   actionPeriodCs,
+  csToSeconds,
   effectiveDotStacks,
+  effectiveStat,
   isDotTickAt,
   chargeActionBar,
   secondsToCs,
@@ -36,7 +39,9 @@ import type {
   BoardCard,
   BattleState,
   CardStatusKind,
+  CritSnapshot,
   DotKind,
+  PlayerId,
   PlayerState,
   PrimitiveName,
   SelectorQuery,
@@ -49,6 +54,75 @@ const DOT_STATS: ReadonlySet<string> = new Set<DotKind>(['burn', 'poison', 'rege
 
 function isDotKind(stat: string): stat is DotKind {
   return DOT_STATS.has(stat)
+}
+
+/** 暴击判定的分母：概率按**万分之一**整数判定，避免浮点比较在不同平台上产生分歧。 */
+const CRIT_BASIS_POINTS = 10_000
+
+/**
+ * 暴击倍率的缺省值：`critMultiplier` 是**额外乘区**，1 表示"暴击 = 两倍声明值"。
+ * 后续乘区由光环 / 其它效果继续叠加，故缺省取 1（RW 2026-12-03 定稿；旧口径的 1.5 已废弃）。
+ */
+export const DEFAULT_CRIT_MULTIPLIER = 1
+
+/** 把有效属性链上读到的暴击参数钳到合法区间（概率只取下限 0；倍率只取下限 0）。 */
+function clampCrit(chance: number | undefined, multiplier: number | undefined): CritSnapshot {
+  const safeChance = chance !== undefined && Number.isFinite(chance) ? Math.max(0, chance) : 0
+  // 未声明 ⇒ 缺省 1（暴击 = 两倍）；`effectiveStat` 把"没写"读成 0，所以 0 也按缺省处理
+  // （YAML 里显式写 0 与不写等价；要关掉暴击加成请把暴击率设为 0）
+  const safeMultiplier =
+    multiplier !== undefined && Number.isFinite(multiplier) && multiplier > 0
+      ? multiplier
+      : DEFAULT_CRIT_MULTIPLIER
+  return { chance: safeChance, multiplier: safeMultiplier }
+}
+
+/**
+ * 主动行动**入栈瞬间**的暴击快照（有效属性链：卡面 → 阵容覆盖 → 附魔 → 盘内 buff → 光环）。
+ *
+ * 结算期不再重读属性：否则 `multicast` 的第二轮会被第一轮触发的光环抬高暴击率
+ * （RW 指出的"先做暴击再做触发器"问题）。
+ */
+export function critSnapshotOf(state: BattleState, boardCard: BoardCard): CritSnapshot {
+  return clampCrit(
+    effectiveStat(state, boardCard, 'critChance'),
+    effectiveStat(state, boardCard, 'critMultiplier'),
+  )
+}
+
+/**
+ * 结算期取出某目标的暴击结果：**同一目标在一次行动里只掷一次**（懒掷、按需）。
+ *
+ * 只有「本次结算的声明值 > 0」且「入栈快照的率 > 0」才消耗随机数；
+ * 于是 0% / 非正数值 / 没有目标都不会改变既有随机序列。
+ */
+function critOf(context: EvalContext, side: PlayerId): boolean {
+  const crit = context.crit
+  if (crit === undefined) return false
+  const known = crit.outcomes.get(side)
+  if (known !== undefined) return known
+  const chanceBasisPoints = Math.round(Math.max(0, crit.snapshot.chance) * 100)
+  const critical =
+    chanceBasisPoints > 0 && context.state.rng.nextInt(CRIT_BASIS_POINTS) < chanceBasisPoints
+  crit.outcomes.set(side, critical)
+  return critical
+}
+
+/**
+ * 暴击结算：返回是否暴击、暴击前声明值、暴击后声明值与额外乘区。
+ *
+ * 不可暴的来源（`context.crit === undefined`，即被动 / 技能）恒返回 `critical: false`，
+ * 且**不消耗随机数**。
+ */
+function critValue(
+  context: EvalContext,
+  side: PlayerId,
+  amount: number,
+): { readonly critical: boolean; readonly declared: number; readonly multiplier: number } {
+  const multiplier = context.crit?.snapshot.multiplier ?? DEFAULT_CRIT_MULTIPLIER
+  const critical = amount > 0 && context.crit !== undefined && critOf(context, side)
+  if (critical) context.crit?.hit.add(side)
+  return { critical, declared: critical ? amount * (1 + multiplier) : amount, multiplier }
 }
 
 /**
@@ -200,8 +274,13 @@ export function addShield(player: PlayerState, amount: number): number {
  * @param durationCs 时长（**cs，整数**）；YAML 的秒 → cs 换算由调用方（applyAction）完成，
  *   与本文件其余内部信号保持同一单位口径
  */
-export function applyCardStatus(boardCard: BoardCard, kind: CardStatusKind, durationCs: number): void {
-  const periodBeforeCs = actionPeriodCs(boardCard)
+export function applyCardStatus(
+  boardCard: BoardCard,
+  kind: CardStatusKind,
+  durationCs: number,
+  state?: BattleState,
+): void {
+  const periodBeforeCs = actionPeriodCs(boardCard, state)
   const existing = boardCard.statuses.find((status) => status.kind === kind)
   if (existing !== undefined) {
     // 同类叠加**不改变周期**（状态本来就在），故不需要缩放行动条
@@ -209,7 +288,7 @@ export function applyCardStatus(boardCard: BoardCard, kind: CardStatusKind, dura
     return
   }
   boardCard.statuses.push({ kind, remainingCs: durationCs })
-  syncActionBarPeriod(boardCard, periodBeforeCs)
+  syncActionBarPeriod(boardCard, periodBeforeCs, state)
 }
 
 /**
@@ -221,6 +300,25 @@ export function applyCardStatus(boardCard: BoardCard, kind: CardStatusKind, dura
  *
  * @returns 每条受影响目标的观测结果（空数组 = 选择器没选到任何目标，属正常情况）
  */
+/**
+ * `gain_stat` 对卡牌实例资源（`ammo` / `cnt`）的落账（AL.2 第 109 组）。
+ *
+ * - `ammo`：显式增减照常生效、不能为负（费用扣减由引擎的 `ammoCost` 单独结算，不走这里）；
+ * - `cnt`：四舍五入成整数、无上限、可为负。
+ *
+ * @returns 实际入账的增量（`0` = 已扣到 0，调用方不产生效果）
+ */
+function applyCardResource(boardCard: BoardCard, stat: 'ammo' | 'cnt', amount: number): number {
+  if (stat === 'cnt') {
+    const delta = Math.round(amount)
+    boardCard.cnt = (boardCard.cnt ?? 0) + delta
+    return delta
+  }
+  const delta = Math.max(amount, -(boardCard.ammo ?? 0))
+  boardCard.ammo = (boardCard.ammo ?? 0) + delta
+  return delta
+}
+
 export function applyAction(state: BattleState, spec: ActionSpec, context: EvalContext): ActionEffect[] {
   const effects: ActionEffect[] = []
   const selector: string | SelectorQuery = spec.target ?? 'self'
@@ -239,9 +337,13 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
 
   switch (spec.do) {
     case 'deal_damage': {
+      // 暴击：只有主动行动带 `context.crit`（入栈快照 + 本次行动按目标懒掷骰）。
+      // 被动 / 技能没有 `context.crit` ⇒ 永不暴击，也不消耗随机数；持续效果周期跳伤由 tick 直接结算，
+      // 同样不走这里。
       for (const side of selection.players) {
         const target = state.players[side]
-        const { hpDelta, absorbed } = dealDamageToPlayer(target, amount, 1)
+        const { critical, declared, multiplier } = critValue(context, side, amount)
+        const { hpDelta, absorbed } = dealDamageToPlayer(target, declared, 1)
         effects.push({
           kind: 'damage',
           targetSide: side,
@@ -249,11 +351,15 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
           absorbed,
           hpAfter: target.hp,
           shieldAfter: target.shield,
+          baseAmount: amount,
+          declaredAmount: declared,
+          critical,
+          critMultiplier: multiplier,
         })
       }
       // 卡牌目标不可达：`deal_damage` 只处理玩家，选到卡牌已由 assertSelectionMatches 抛错。
       // 原来这里有一段"作用于卡牌 = 无损失 + 广播 on_card_damaged"的防御分支，随该时机词一起删除
-      // （ ``）。
+      // （）。
       break
     }
 
@@ -278,7 +384,8 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
       }
       for (const side of selection.players) {
         const target = state.players[side]
-        const outcome = healPlayerState(target, amount)
+        const { critical, declared, multiplier } = critValue(context, side, amount)
+        const outcome = healPlayerState(target, declared)
         effects.push({
           kind: 'heal',
           targetSide: side,
@@ -288,6 +395,10 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
           shieldAfter: target.shield,
           cleansedBurn: outcome.cleansedBurn,
           cleansedPoison: outcome.cleansedPoison,
+          baseAmount: amount,
+          declaredAmount: declared,
+          critical,
+          critMultiplier: multiplier,
         })
       }
       break
@@ -296,7 +407,8 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
     case 'shield': {
       for (const side of selection.players) {
         const target = state.players[side]
-        const gained = addShield(target, amount)
+        const { critical, declared, multiplier } = critValue(context, side, amount)
+        const gained = addShield(target, declared)
         effects.push({
           kind: 'shield',
           targetSide: side,
@@ -304,6 +416,10 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
           absorbed: 0,
           hpAfter: target.hp,
           shieldAfter: target.shield,
+          baseAmount: amount,
+          declaredAmount: declared,
+          critical,
+          critMultiplier: multiplier,
         })
       }
       break
@@ -315,16 +431,22 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
       for (const side of selection.players) {
         const target = state.players[side]
         if (isDotKind(stat)) {
-          applyDot(target, stat, amount, context.self?.instanceId ?? 'skill', durationCs)
+          // 毒火暴击 = **施加的层数**暴击（RW 定稿），不是周期跳伤暴击
+          const { critical, declared, multiplier } = critValue(context, side, amount)
+          applyDot(target, stat, declared, context.self?.instanceId ?? 'skill', durationCs)
           effects.push({
             kind: 'stat',
             targetSide: side,
-            amount,
+            amount: declared,
             absorbed: 0,
             hpAfter: target.hp,
             shieldAfter: target.shield,
             stat,
             dots: [stat],
+            baseAmount: amount,
+            declaredAmount: declared,
+            critical,
+            critMultiplier: multiplier,
           })
         } else {
           // 玩家侧的一般数值修正（如 maxHp）暂时只记录，等角色 YAML 落地后并入
@@ -340,6 +462,22 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
         }
       }
       for (const boardCard of selection.cards) {
+        if (stat === 'ammo' || stat === 'cnt') {
+          const delta = applyCardResource(boardCard, stat, amount)
+          if (delta !== 0) {
+            effects.push({
+              kind: 'stat',
+              targetSide: boardCard.owner,
+              amount: delta,
+              absorbed: 0,
+              hpAfter: state.players[boardCard.owner].hp,
+              shieldAfter: state.players[boardCard.owner].shield,
+              card: boardCard,
+              stat,
+            })
+          }
+          continue
+        }
         const source = context.self?.instanceId ?? 'skill'
         const existing = boardCard.stats.find((modifier) => modifier.stat === stat && modifier.source === source)
         if (existing !== undefined) {
@@ -351,7 +489,6 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
             amount,
             source,
             ...(durationCs === undefined ? {} : { remainingCs: durationCs }),
-            ...(spec.stackLimit === undefined ? {} : { stackLimit: spec.stackLimit }),
           })
         }
         effects.push({
@@ -375,7 +512,10 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
       // `durationSeconds` 已在函数开头统一算好（秒），这里只做一次秒 → cs 的换算。
       const statusDurationCs = secondsToCs(durationSeconds)
       for (const boardCard of selection.cards) {
-        applyCardStatus(boardCard, status, statusDurationCs)
+        // AP.1：结算前后的剩余时长（秒）—— 首次为 0 → `duration`，延长为 `before` → `before + duration`
+        const beforeCs = boardCard.statuses.find((entry) => entry.kind === status)?.remainingCs ?? 0
+        applyCardStatus(boardCard, status, statusDurationCs, state)
+        const afterCs = boardCard.statuses.find((entry) => entry.kind === status)?.remainingCs ?? statusDurationCs
         effects.push({
           kind: 'status',
           targetSide: boardCard.owner,
@@ -386,6 +526,8 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
           card: boardCard,
           status,
           durationSeconds,
+          remainingBeforeSeconds: csToSeconds(beforeCs),
+          remainingAfterSeconds: csToSeconds(afterCs),
         })
       }
       break
@@ -397,7 +539,7 @@ export function applyAction(state: BattleState, spec: ActionSpec, context: EvalC
         // 不在此截断 gauge 上限："单次充能最多让同一张卡记账一次"由"同一卡同一 cs 至多记账一次"
         // 保证（见 tick.ts 的 recordedThisCs），"效果每 20cs 窗口至多一条"由限流窗口保证；
         // 而截断会丢掉余量、拉长高速卡的行动间隔。
-        chargeActionBar(boardCard, seconds)
+        chargeActionBar(boardCard, seconds, state)
         effects.push({
           kind: 'charge',
           targetSide: boardCard.owner,

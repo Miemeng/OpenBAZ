@@ -8,11 +8,12 @@
 //   enemy_player.hp / hp_pct / shield    敌方玩家
 //   { var: <name> }         本次触发事件携带的参数
 //   { count: <Selector> }   满足选择器的目标数量
-import { effectiveDotStacks, effectiveStat, preAuraDotStacks, preAuraStat, speedMultiplier } from './state.ts'
+import { effectiveCdp, effectiveDotStacks, effectiveStat, preAuraDotStacks, preAuraStat, speedMultiplier } from './state.ts'
 import { selectTargets, type FilterResolver, type SelectContext } from './selectors.ts'
 import type {
   BoardCard,
   Condition,
+  CritResolve,
   DotKind,
   Expr,
   LogLevel,
@@ -100,6 +101,13 @@ export interface EvalContext extends SelectContext {
    * （否则逐帧自增），也不能读上一帧快照（否则随帧序漂移）。
    */
   readonly withoutAura?: boolean
+  /**
+   * **主动行动**的暴击状态（快照 + 已掷出的目标结果）。
+   *
+   * 只有 `sourceKind: 'active'` 的动作才带它：被动与技能**永不暴击**，
+   * 也就不消耗暴击随机数。`undefined` ⇒ 所有影响按原值结算。
+   */
+  readonly crit?: CritResolve
   readonly ownPlayer: PlayerState
   readonly enemyPlayer: PlayerState
 }
@@ -135,13 +143,26 @@ const CARD_FIELD_REFS = new Set(['cooldown', 'multicast', 'slot_index'])
  */
 function cardFieldOf(boardCard: BoardCard, name: string, context: EvalContext): number {
   if (name === 'speed') return speedMultiplier(boardCard)
-  if (name === 'hp') return 0
-  if (name === 'cooldown') return boardCard.card.cooldown
-  if (name === 'multicast') return boardCard.card.multicast ?? 1
+  if (name === 'cooldown') return boardCard.card.cooldown / 100
+  if (name === 'multicast') {
+    // 与 `engine/tick.ts` 的 recordAction 同一口径：顶层 + `stats.multicast`（含光环派生态）
+    const bonus = context.withoutAura === true
+      ? preAuraStat(boardCard, 'multicast')
+      : effectiveStat(context.state, boardCard, 'multicast')
+    return Math.max(1, (boardCard.card.multicast ?? 1) + bonus)
+  }
   if (name === 'slot_index') return boardCard.slot - 1
-  return context.withoutAura === true
+  if (name === 'ammo') return boardCard.ammo ?? 0
+  if (name === 'cnt') return boardCard.cnt ?? 0
+  // `cdp`：与行动周期共用 `effectiveCdp`（默认底数 100 先计入、再叠加平铺修正），
+  // 这样 `self.cdp` / `this.cdp` 与 `actionPeriodCs` 永远同一读数。
+  if (name === 'cdp') {
+    return context.withoutAura === true ? effectiveCdp(undefined, boardCard) : effectiveCdp(context.state, boardCard)
+  }
+  const value = context.withoutAura === true
     ? preAuraStat(boardCard, name)
     : effectiveStat(context.state, boardCard, name)
+  return value
 }
 
 /** `self.<name>` 求值。有来源卡走卡牌；无来源卡但有 stats（技能）走技能 stats。 */
@@ -209,12 +230,15 @@ function resolveThisRef(name: string, context: EvalContext): number {
   if (candidate !== undefined) {
     if (name === 'speed') return speedMultiplier(candidate)
     if (name === 'hp') return 0 // 卡牌无血量
-    if (name === 'cooldown') return candidate.card.cooldown
-    if (name === 'multicast') return candidate.card.multicast ?? 1
     if (name === 'slot_index') return candidate.slot - 1 // 0 基对外口径
     if (name === 'destroyed') return candidate.destroyed ? 1 : 0
     if (name === 'id' || name === 'instance_id' || name === 'tags') {
       throw new Error(`引用 this.${name} 是字符串型，只能参与 eq / neq 比较，不能当数值用`)
+    }
+    // 与 `self` 共用同一张字段表：`cooldown`（秒）· `multicast`（卡面 + stats 有效值）·
+    // `ammo` / `cnt` · `cdp`（缺省 100）都走 `cardFieldOf` —— 条件 / 筛选与结算读数一致。
+    if (CARD_FIELD_REFS.has(name) || name === 'ammo' || name === 'cnt' || name === 'cdp') {
+      return cardFieldOf(candidate, name, context)
     }
     // 其余一律按卡牌 stats 的有效值读（含 buff）。
     // **拼写保护**：`effectiveStat` 对未定义的 stat 会兜底成 0（ 对 `self.<stat>` 的宽松口径），
@@ -225,7 +249,7 @@ function resolveThisRef(name: string, context: EvalContext): number {
         `filter 引用了不存在的字段 this.${name}（卡牌 ${candidate.card.id} 的 stats 里没有该字段； 第 10 条）`,
       )
     }
-    return effectiveStat(context.state, candidate, name)
+    return cardFieldOf(candidate, name, context)
   }
 
   throw new Error(
@@ -537,4 +561,6 @@ export function evaluateCondition(condition: Condition | undefined, context: Eva
  * 并置 `inFilter` 标记 —— `{ count: ... }` 靠它判断"自己是否身处 filter"。
  */
 export const evaluateCardFilter: FilterResolver = (condition, context, candidate) =>
-  evaluateCondition(condition, { ...context, this: candidate, inFilter: true })
+  // 筛选读**当前已生效的派生态**（即上一帧快照）：光环 `apply` 数额表达式才走 `withoutAura`，
+  // 筛选不能继承它，否则"光环 A 抬高 `this.atk`、光环 B 按 `this.atk` 筛"永远命中不了（RW 复验判据）。
+  evaluateCondition(condition, { ...context, this: candidate, inFilter: true, withoutAura: false })

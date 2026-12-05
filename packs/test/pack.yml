@@ -8,30 +8,34 @@
 #   **数值一律是占位**。
 #
 # 覆盖矩阵（改动本包时请同步维护这张表）：
-#   尺寸 × 品阶：small ×5 / medium ×3 / large ×2；bronze ×3 / silver ×4 / gold ×1 / diamond ×1 / **自定义品阶 `mythic` ×1**
+#   尺寸 × 品阶：small ×7 / medium ×3 / large ×2；bronze ×5 / silver ×4 / gold ×1 / diamond ×1 / **自定义品阶 `mythic` ×1**
 #     （`mythic` 只登记在本包 `rarities.yml`、**不在 `upgrade` 链上** —— 可被卡牌引用）
 #   八个动作原语：deal_damage · heal_player · gain_stat · shield · apply_status · charge · destroy · repair
 #   三种卡牌状态：haste（ashRunner / ironWall / **echoNode#7**）× slow（frostBinder）× freeze（frostBinder）
 #   三种持续效果：burn / poison（emberPriest、plagueAlchemist、emberOath）× regen（fieldMedic、gravePact）
-#   主动 / 被动：主动 6 张；被动 5 张（含 priority、condition 的 cmp / all / any / not、everyN、multicast）
+#   主动 / 被动：主动 8 张；被动 7 张（含 priority、condition 的 cmp / all / any / not、everyN、multicast、`on_critical`、
+#     `on_card_stat_changed` / 状态到期）
 #   光环：apply + mul + condition（plagueAlchemist）× 只 apply（frostBinder）× 纯光环技能（frostAura）
 #   技能：5 条带 trigger（battle_start ×2 / after_action ×1 / on_player_damaged ×1 / on_shield_broken ×1）+ 1 条纯光环
 #   技能品阶（`rarity`，**必填**、与卡牌同一张表）：bronze（echoBreak）· silver（frostAura、gravePact）·
 #     gold（emberOath）· diamond（warDrums）· **自定义 `mythic`（secondWind）** —— 只影响表现层，不参与战斗计算
-#   ⭐ **时机词广播（已广播 15 / 17）**：battle_start（emberOath、secondWind）· after_action（warDrums）·
+#   ⭐ **时机词广播（词典 20 词，全部有广播点）**：battle_start（emberOath、secondWind）· after_action（warDrums）·
 #      on_player_damaged（gravePact、bastionSmith#3、fieldMedic#1、ironWall#3）· on_player_healed（echoProbe#1）·
 #      on_shield_gained（echoProbe#2）· on_shield_broken（**echoBreak**）·
+#      **on_critical（critProbe#2）** ·
 #      on_card_destroyed / on_card_repaired / on_card_frozen / on_card_hasted / on_card_slowed /
 #      on_card_charged（**echoNode#1–#6**）·
-#      on_burn_tick / on_poison_tick / on_regen_tick（**echoNode#8–#10**，条件限定本方跳变）
-#      —— `on_shield_broken` 用**技能**探针、其余八个词用**B 方卡探针**：两者都不能被 `destroy` 打掉
+#      on_burn_tick / on_poison_tick / on_regen_tick（**echoNode#8–#10**，条件限定本方跳变）·
+#      **on_card_stat_changed（trigger_probe#1 的 gain_stat → #3 接）、on_card_haste_expired（#2 → #4 接）**
+#      —— `on_shield_broken` 用**技能**探针、其余用**B 方卡探针**：两者都不能被 `destroy` 打掉
+#   暴击：critProbe（atk 9 · critChance 50 · critMultiplier 1 · 主动伤害+毒层数双暴击 · 被动 `on_critical` 回血）
 #   选择器：self · own_player · enemy_player · all_own_cards · all_enemy_cards · random_enemy_card · adjacent_to_self
 #   条件表达式：{ ref } · { var } · { count } · { add } · { mul } · { div } · { sub }
 #   其它：tags / hiddenTags · 品阶 `frame`（**卡框只由品阶决定**，素材 `images/frames/<frame>/{card_frame,skill_frame}.png`）· `stats.value` · 纯被动卡（cooldown: -1）· inheritOverride
 #   ⭐ 附魔（v2.13 起）：`emberWolf` 带**目录**两件（obsidian = 纯光环 / emerald = stats + actions）；
 #      **卡面不写 `enchant`**（运行期状态，由 `do: enchant` 施加）。引擎侧结算（附加组 / stats 并入 / 光环来源）
 #      尚未实现 ⇒ 目前只覆盖"读取 + 校验 + 回显"。
-#   ⚠️ 不覆盖（故意）：17 个时机词里**引擎未广播的 2 个**（写了只 warn：`before_action` + `battle_end`）·
+#   ⚠️ 不覆盖（故意）：`before_action` + `battle_end` 两个时机词**引擎未广播**（写了只 warn，词典外）·
 #      **光环给玩家施加 DOT**（会触发 `aura.dot_warning`，属暂定告警路径，留作单独用例）
 # ============================================================
 
@@ -60,6 +64,8 @@ cards:                   # 卡牌清单：裸文件名 = cards/<id>.yml = 卡内
   - bastionSmith         # 大 · 钻石 · charge + shield + 被动 destroy
   - echoProbe            # 小 · 青铜 · 纯被动探针：治疗 / 获盾两词的广播覆盖（动作空转）
   - echoNode             # 小 · 白银 · 九词探针（卡牌侧六 + 持续效果跳变三；挂 B 方，不会被 destroy 打掉）
+  - critProbe            # 小 · 青铜 · 暴击探针：50% / +1 倍 + `on_critical` 被动回血（伤害与毒层数一起暴击）
+  - trigger_probe        # 小 · 青铜 · 触发器探针：主动 priority / condition、数值变化、状态到期
 
 skills:                  # 技能与卡牌写在**同一份** pack.yml 里（技能不再单独一份 pack.yml）
   - emberOath            # battle_start → 给敌方玩家叠灼烧

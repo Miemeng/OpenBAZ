@@ -57,7 +57,7 @@ export const LOAD_ERROR_CODES = {
   deckCardUnknown: 'deck.card.unknown',
   /** 阵容：`cards[].enchant` 不在这张卡的 `enchantments` 目录里。 */
   deckEnchantUnknown: 'deck.enchant.unknown',
-  /** 阵容：`cards[].stats` 写了禁止覆盖的键（`speed` / `cdp`）。 */
+  /** 阵容：`cards[].stats` 写了禁止覆盖的键（`speed`；`cdp` 自第 109 组起可覆盖）。 */
   deckStatsForbiddenKey: 'deck.stats.forbidden_key',
   /** 阵容：`skills[]` 引用了未注册的技能 id。 */
   deckSkillUnknown: 'deck.skill.unknown',
@@ -66,6 +66,22 @@ export const LOAD_ERROR_CODES = {
   cardActionNoTarget: 'card.action.no_target',
   /** 卡牌：`stats.atk` 为负。 */
   cardStatsAtkNegative: 'card.stats.atk_negative',
+  /** 卡牌 / 技能：`stats.critChance` 为负或非有限数。 */
+  cardStatsCritChanceNegative: 'card.stats.crit_chance_negative',
+  /** 卡牌 / 技能：`stats.critMultiplier` 为负或非有限数。 */
+  cardStatsCritMultiplierNegative: 'card.stats.crit_multiplier_negative',
+  /** 卡牌 / 技能：`stats.cooldown` 为负或非有限数（秒）。 */
+  cardStatsCooldownNegative: 'card.stats.cooldown_negative',
+  /** 卡牌 / 技能：`stats.cdFlat` 不是有限秒数（可为负）。 */
+  cardStatsCdFlatInvalid: 'card.stats.cd_flat_invalid',
+  /** 卡牌 / 技能：`stats.multicast` 不是非负整数。 */
+  cardStatsMulticastInvalid: 'card.stats.multicast_invalid',
+  /** 卡牌 / 技能：`stats.ammo` 不是非负整数。 */
+  cardStatsAmmoInvalid: 'card.stats.ammo_invalid',
+  /** 卡牌 / 技能：`stats.cnt` 不是整数。 */
+  cardStatsCntInvalid: 'card.stats.cnt_invalid',
+  /** 卡牌：`ammoCost > 0` 但没有声明 `stats.ammo`。 */
+  cardAmmoCostWithoutAmmo: 'card.ammo_cost_without_ammo',
   /** 卡牌 / 技能：`rarity` 引用了未登记的品阶。 */
   cardRarityUnknown: 'card.rarity.unknown',
   /** 卡牌 / 技能：光环的 `apply` 与 `mul` 都为空。 */
@@ -78,6 +94,17 @@ export const LOAD_ERROR_CODES = {
   cardAbilityActiveHasCondition: 'card.ability.active_has_condition',
   /** 卡牌 / 技能：写了一个**引擎还没广播**的时机词（契约已定、实现未接）。 */
   cardAbilityEventNotBroadcast: 'card.ability.event_not_broadcast',
+  cardAbilityTriggerTargetNotDeterministic: 'card.ability.trigger_target_not_deterministic',
+  cardAbilityTriggerTargetNotCard: 'card.ability.trigger_target_not_card',
+  cardAbilityTriggerStatUnknown: 'card.ability.trigger_stat_unknown',
+  /** 触发器：`immediate: true` 写在了 `on_player_lethal` 之外的时机（NOTE；运行时仍按普通触发排队）。 */
+  cardAbilityImmediateUnsupported: 'card.ability.immediate_unsupported',
+  /** 触发器：`on_player_lethal` 没写 `immediate: true`（不会进濒死窗口，等于永不触发）。 */
+  cardAbilityImmediateRequired: 'card.ability.immediate_required',
+  /** 触发器：`on_player_lethal` 的动作里出现了 `heal_player` 之外的条目（濒死窗口只放行治疗）。 */
+  cardAbilityLethalActionInvalid: 'card.ability.lethal_action_invalid',
+  /** 触发器：濒死窗口里的 `heal_player` 写了非本方目标（引擎固定按事件玩家处理）。 */
+  cardAbilityLethalHealTargetIgnored: 'card.ability.lethal_heal_target_ignored',
   /** 卡牌：同一张卡里附魔 id 重复。 */
   cardEnchantDuplicate: 'card.enchant.duplicate',
   /** 内容包：`owner` 取值既不是 hero_id 也不是 `common` / `sp`。 */
@@ -88,6 +115,8 @@ export const LOAD_ERROR_CODES = {
   cardSelectorUnknown: 'card.selector.unknown',
   /** 选择器：语法合法但写法不成立（未知字段 / 互斥组合等）。 */
   cardSelectorInvalid: 'card.selector.invalid',
+  /** 选择器：`from: event_target` 用在没有卡牌目标的时机上（AQ.1）。 */
+  cardSelectorEventTargetUnavailable: 'card.selector.event_target_unavailable',
   /** 引用：`self.` / `this.` 后面没写属性名。 */
   cardRefMissingField: 'card.ref.missing_field',
   /** 引用：属性不在封闭词表里。 */

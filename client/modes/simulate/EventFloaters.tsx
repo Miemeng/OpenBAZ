@@ -19,13 +19,15 @@ interface EventFloatersProps {
 function mainText(floater: Floater): string {
   const last = floater.parts[floater.parts.length - 1]
   const word = last === undefined ? '' : (EVENT_LOOK[last.event] ?? last.event)
+  // 暴击标识：主文前缀（配色不变；明细里另有"暴击"分量说明）。伤害 / 治疗 / 护盾都可能有。
+  const critMark = floater.critical === true ? '暴击 ' : ''
   switch (floater.tone) {
     case 'damage':
-      return `-${String(floater.total)}`
+      return `${critMark}-${String(floater.total)}`
     case 'heal':
-      return `+${String(floater.total)}`
+      return `${critMark}+${String(floater.total)}`
     case 'shield':
-      return `+${String(floater.total)}`
+      return `${critMark}+${String(floater.total)}`
     case 'shieldBreak':
       // `overflow` = 护盾被打空时**溢出到血量**的那部分伤害
       return `破盾 ${String(floater.total)}`
@@ -39,8 +41,11 @@ function mainText(floater: Floater): string {
 
 /** 一条飘字的悬停说明：把合并进来的每个分量都列清楚 */
 function tipText(floater: Floater): string {
-  const head = FLOATER_LOOK[floater.tone].label
-  const parts = floater.parts.map((part) => `${EVENT_LOOK[part.event] ?? part.event} ${String(part.amount)}`)
+  const head = `${FLOATER_LOOK[floater.tone].label}${floater.critical === true ? '（暴击）' : ''}`
+  const parts = floater.parts.map((part) => {
+    const mark = part.critical === true ? '（暴击）' : ''
+    return `${EVENT_LOOK[part.event] ?? part.event}${mark} ${String(part.amount)}`
+  })
   return parts.length <= 1 ? head : `${head}：${parts.join(' + ')}`
 }
 

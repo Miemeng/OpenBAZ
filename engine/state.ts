@@ -236,6 +236,39 @@ export function preAuraStat(boardCard: BoardCard, stat: string): number {
 }
 
 /**
+ * 周期专用读数：`preAuraStat` + 光环的**平铺**值（只在传入 `state` 时计入）。
+ *
+ * 倍率（`mul`）不作用于 `cdp` / `cdFlat`（§18.8），故这里只加 `flat`。
+ */
+function periodStat(
+  boardCard: BoardCard,
+  state: BattleState | undefined,
+  stat: string,
+  fallback = 0,
+): number {
+  const rawBase = preAuraStat(boardCard, stat)
+  const base = rawBase === 0 ? fallback : rawBase
+  if (state === undefined) return base
+  const aura = state.auras.cards.get(boardCard.instanceId)?.get(stat)
+  return aura === undefined ? base : base + aura.flat
+}
+
+/**
+ * `cdp` 的有效读数 —— **默认底数 100 先计入，再叠加修正**（阵容覆盖 / 附魔 / buff / 光环 `flat`）。
+ *
+ * 条件、选择器筛选与行动周期**共用这一个读数**（RW 复验判据 2026-12-05）：
+ * 未写 `cdp` 且无修正 = 100；光环平铺 −50 = 50（周期 200cs）；平铺 +25 = 125（周期 500cs）。
+ * 光环 `apply` 数额表达式仍走 `withoutAura`（只读卡面 + buff），与此处无关。
+ */
+export function effectiveCdp(state: BattleState | undefined, boardCard: BoardCard): number {
+  const declared = boardCard.statOverrides?.['cdp'] ?? boardCard.card.stats['cdp']
+  const base = preAuraStat(boardCard, 'cdp') + (declared === undefined ? DEFAULT_CDP : 0)
+  if (state === undefined) return base
+  const aura = state.auras.cards.get(boardCard.instanceId)?.get('cdp')
+  return aura === undefined ? base : base + aura.flat
+}
+
+/**
  * 某个玩家某一种持续效果的**派生态层数**。
  *
  * = `Σ 该玩家该种类的实例 stacks + 光环贡献`，对外读取时取整。
@@ -283,16 +316,19 @@ export function speedMultiplier(boardCard: BoardCard): number {
 }
 
 /**
- * 行动条充满周期（cs）= `max(1s, round(cooldown_cs × cdp ÷ 100 ÷ 速度倍率))`。
+ * 行动条充满周期（cs）= `max(1s, round((cooldown_cs − cdFlat_cs) × cdp ÷ 100 ÷ 速度倍率))`。
  * ：单次中间结果一出现小数就四舍五入、之后按整数算。
+ * **冷却的加减全部集中到 `cdFlat`**（`cooldown` 是卡面底数，不进 `stats`；RW 2026-12-05 定稿）。
  * 速度为 0（冰冻）时返回 Infinity，表示"本全局帧不推进"。
  *
  * **1s 下限**：最终周期**一律不低于 1s**。
  *
  * @returns 周期 cs 数；`Infinity` 表示**永不行动**（冰冻，或 `cooldown: -1` 的纯被动物品）
+ * @param state 传入时把**光环的 `apply`（平铺）**也计入 `cdp` / `cdFlat`（`mul` 不参与，见 §18.8）
  */
-export function actionPeriodCs(boardCard: BoardCard): number {
-  const cdp = boardCard.card.stats['cdp'] ?? DEFAULT_CDP
+export function actionPeriodCs(boardCard: BoardCard, state?: BattleState): number {
+  // 默认底数 100 先计入，再叠加阵容覆盖 / 附魔 / 盒内 buff / 光环平铺（与条件、筛选同读数）
+  const cdp = effectiveCdp(state, boardCard)
   const speed = speedMultiplier(boardCard)
   if (speed === 0) return Number.POSITIVE_INFINITY
   // Card.cooldown 的单位已是 cs（YAML 读入层负责 secondsToCs 换算；本仓目前无该层，
@@ -305,11 +341,14 @@ export function actionPeriodCs(boardCard: BoardCard): number {
   // 必须显式返回 Infinity：若让 cooldown_cs = -1 参与计算会得到负周期，
   // 使 `gaugeCs >= periodCs` 恒真，纯被动卡会每个触发帧都执行一次主动行动。
   if (cooldownCs === -1) return Number.POSITIVE_INFINITY
-  const raw = Math.round((cooldownCs * cdp) / 100 / speed)
+  // 固定减冷却（`cdFlat`，秒）：RW 2026-12-05 定稿 —— 冷却的**加减全部走 `cdFlat`**，
+  // 先减固定秒、再乘百分比与速度，即 `max(1s, round((cooldown − cdFlat) × cdp ÷ 100 ÷ speed))`。
+  const cdFlatCs = Math.round(periodStat(boardCard, state, 'cdFlat') * 100)
   // ⚠️  收紧（ ``）：**最终周期一律钳到 ≥ 1s**。
   //    目标是"一张卡在没有 `charge`（充能）推进的情况下，一秒至多动一次"。
   //    旧口径只在"基础周期 ≥ 1s"时才钳，等于允许 `cooldown < 1s` 的卡
   //    本身就快于 1s —— 该豁免**已作废**。
+  const raw = Math.round(((cooldownCs - cdFlatCs) * cdp) / 100 / speed)
   return Math.max(MIN_ACTION_PERIOD_CS, raw)
 }
 
@@ -326,8 +365,12 @@ export function actionPeriodCs(boardCard: BoardCard): number {
  *
  * @param periodBeforeCs 变化**之前**的周期（调用方在改动状态前用 `actionPeriodCs` 取）
  */
-export function syncActionBarPeriod(boardCard: BoardCard, periodBeforeCs: number): void {
-  const periodAfterCs = actionPeriodCs(boardCard)
+export function syncActionBarPeriod(
+  boardCard: BoardCard,
+  periodBeforeCs: number,
+  state?: BattleState,
+): void {
+  const periodAfterCs = actionPeriodCs(boardCard, state)
   if (periodAfterCs === periodBeforeCs) return
   if (!Number.isFinite(periodBeforeCs) || !Number.isFinite(periodAfterCs)) return
   boardCard.gaugeCs = Math.max(0, Math.round((boardCard.gaugeCs * periodAfterCs) / periodBeforeCs))
@@ -346,8 +389,8 @@ export function syncActionBarPeriod(boardCard: BoardCard, periodBeforeCs: number
  *
  * @param chargeSeconds 充能秒数（两位小数）
  */
-export function chargeActionBar(boardCard: BoardCard, chargeSeconds: number): void {
-  if (!Number.isFinite(actionPeriodCs(boardCard))) return
+export function chargeActionBar(boardCard: BoardCard, chargeSeconds: number, state?: BattleState): void {
+  if (!Number.isFinite(actionPeriodCs(boardCard, state))) return
   boardCard.gaugeCs += secondsToCs(chargeSeconds)
 }
 
@@ -431,6 +474,41 @@ export function createBattleState(options: BattleOptions): BattleState {
 /** 校验双方摆盘（几何合法性）；返回全部错误，空数组 = 合法 */
 export function validateBattleInput(options: BattleOptions): BoardError[] {
   return [...validatePlacements(1, options.boardA), ...validatePlacements(2, options.boardB)]
+}
+
+/**
+ * `runBattle` 入口的几何与形状校验（AK.8 = A）：不合法直接抛 `Error`，不进入对局。
+ *
+ * 与 `validatePlacements` 的分工：本函数额外管"board 是不是数组""卡对象有没有合法 id"
+ * 这类运行时形状（调用方可能是 JS / CLI，类型层面拦不住），几何项仍由 `validatePlacements` 负责。
+ */
+export function assertValidBattleInput(options: BattleOptions): void {
+  const sides = [
+    ['A', options.boardA],
+    ['B', options.boardB],
+  ] as const
+  for (const [label, board] of sides) {
+    if (!Array.isArray(board)) throw new Error(`board${label} 必须是数组`)
+    for (const placement of board as readonly unknown[]) {
+      if (placement === null || typeof placement !== 'object') {
+        throw new Error(`board${label} 里存在非对象元素：${String(placement)}`)
+      }
+      const { card, slot } = placement as { readonly card?: unknown; readonly slot?: unknown }
+      const id = (card as { readonly id?: unknown } | undefined)?.id
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new Error(`board${label} 里存在缺少合法 id 的卡牌`)
+      }
+      if (typeof slot !== 'number' || !Number.isInteger(slot)) {
+        throw new Error(`board${label} 里 ${id} 的 slot 必须是整数`)
+      }
+    }
+  }
+  const errors = validateBattleInput(options)
+  if (errors.length > 0) {
+    throw new Error(
+      ['摆盘不合法：', ...errors.map((error) => `· [${error.side === 1 ? 'A' : 'B'}] ${error.message}`)].join('\n'),
+    )
+  }
 }
 
 // ————————————————————————————————————————————————————————
@@ -521,12 +599,12 @@ export function opponentOf(side: PlayerId): PlayerId {
  *   主循环不看它 —— 记账要按 `loadOrder` 排序、还要看"本 cs 是否已记过账"，
  *   故主循环用 `gaugeCs >= actionPeriodCs` 自行重新挑选（见 `recordReadyActions`）。
  */
-export function advanceActionBar(player: PlayerState): BoardCard[] {
+export function advanceActionBar(player: PlayerState, state?: BattleState): BoardCard[] {
   const ready: BoardCard[] = []
   for (const boardCard of player.board) {
     if (boardCard.destroyed) continue
     if (boardCard.card.cooldown < 0) continue // 纯被动物品：无行动条、无主动行动
-    const periodCs = actionPeriodCs(boardCard)
+    const periodCs = actionPeriodCs(boardCard, state)
     if (!Number.isFinite(periodCs)) continue
     boardCard.gaugeCs += GLOBAL_FRAME_CS
     if (boardCard.gaugeCs >= periodCs) ready.push(boardCard)
@@ -542,8 +620,8 @@ export function advanceActionBar(player: PlayerState): BoardCard[] {
  * 余量（`gaugeCs - periodCs`）**保留**，故消费后 `gaugeCs` 已经是下一轮的起点，下一 cs 继续走新条。
  * "同一张卡同一 cs 至多记账一次"由主循环的 `recordedThisCs` 保证。
  */
-export function consumeActionBar(boardCard: BoardCard): void {
-  const periodCs = actionPeriodCs(boardCard)
+export function consumeActionBar(boardCard: BoardCard, state?: BattleState): void {
+  const periodCs = actionPeriodCs(boardCard, state)
   if (!Number.isFinite(periodCs)) {
     boardCard.gaugeCs = 0
     return
@@ -565,13 +643,21 @@ export function advanceCardStatuses(player: PlayerState): void {
 }
 
 /** 移除已到期的卡牌状态（先递减、再判到期：剩余 ≤ 0 即到期）；周期若因此变化则**按比例缩放行动条** */
-export function pruneCardStatuses(player: PlayerState): void {
+export function pruneCardStatuses(
+  player: PlayerState,
+  state?: BattleState,
+): { boardCard: BoardCard; kind: CardStatus['kind'] }[] {
+  const expired: { boardCard: BoardCard; kind: CardStatus['kind'] }[] = []
   for (const boardCard of player.board) {
     if (boardCard.statuses.length === 0) continue
-    const periodBeforeCs = actionPeriodCs(boardCard)
+    const periodBeforeCs = actionPeriodCs(boardCard, state)
     const kept = boardCard.statuses.filter((status) => status.remainingCs > 0)
     if (kept.length === boardCard.statuses.length) continue
+    for (const status of boardCard.statuses) {
+      if (status.remainingCs <= 0) expired.push({ boardCard, kind: status.kind })
+    }
     boardCard.statuses = kept
-    syncActionBarPeriod(boardCard, periodBeforeCs)
+    syncActionBarPeriod(boardCard, periodBeforeCs, state)
   }
+  return expired
 }

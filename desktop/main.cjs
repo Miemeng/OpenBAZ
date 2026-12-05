@@ -7,18 +7,20 @@
 //
 // 三件事：① 起窗口（dev 读 dist，或 `OPENBAZ_DEV_URL` 指到 vite dev server）；
 //        ② IPC：`packs:load` / `decks:list` / `decks:save`（真正的活在 `desktop/dist/host.cjs`）；
-//        ③ `app://` 协议给包内图片（C3 的落点，带目录穿越防护）。
+//        ③ `app://` 分别提供内置页面与包内图片。
 'use strict'
 
-const { app, BrowserWindow, ipcMain, protocol } = require('electron')
+const { app, BrowserWindow, ipcMain, net, protocol } = require('electron')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 const { listDecksAt, loadPacksAt, saveDeckAt } = require('./dist/host.cjs')
+const { APP_ENTRY_URL, installNavigationGuards, normalizeDevUrl, rendererFileOf } = require('./navigation.cjs')
 
-/** 可选：把渲染层指到 Vite dev server（默认读 `dist/index.html`，即"先 build 再起壳"） */
-const DEV_URL = process.env.OPENBAZ_DEV_URL
+/** 可选：把渲染层指到本机 Vite 开发服务，缺省加载内置页面。 */
+const DEV_URL = normalizeDevUrl(process.env.OPENBAZ_DEV_URL)
 
 // 数据目录固定为 `%APPDATA%\OpenBaz`：开发期 `electron .` 读到的 package.json `name` 是
 // 小写 `openbaz`，不显式指定的话开发版与安装版会落在两个不同目录（教程与界面提示都按
@@ -37,11 +39,13 @@ function dataRoots() {
 }
 
 /**
- * 首次启动准备：建目录 + 把内置包拷进 `userData/packs/<name>`，并把随包分发的教程拷到
- * `userData/tutorial`（玩家在数据目录里就能直接翻，绿色版也不用去临时目录找）。
+ * 首次启动准备：建目录 + 把内置包拷进 `userData/packs/<name>`，种一份示例阵容到
+ * `userData/decks/example.yml`，并把随包分发的教程拷到 `userData/tutorial`
+ * （玩家在数据目录里就能直接翻，绿色版也不用去临时目录找）。
  * - 默认只种 **`base`**（AI.5：测试包不随安装包分发）；
  * - `OPENBAZ_SEED_TEST=1` 时**连 `test` 一起种** —— 内测期想看满卡组时用，不影响正式分发。
- * 已存在就不动（**不覆盖玩家改过的包 / 教程**）。
+ * - 阵容只种 `example.yml`（`testA` / `testB` 不随包分发）。
+ * 已存在就不动（**不覆盖玩家改过的包 / 阵容 / 教程**）。
  */
 async function seedData() {
   const roots = dataRoots()
@@ -55,6 +59,9 @@ async function seedData() {
   const bundledTutorial = app.isPackaged
     ? path.join(process.resourcesPath, 'tutorial')
     : path.join(app.getAppPath(), 'tutorial')
+  const bundledDecks = app.isPackaged
+    ? path.join(process.resourcesPath, 'decks')
+    : path.join(app.getAppPath(), 'decks')
 
   const seeds = process.env.OPENBAZ_SEED_TEST === '1' ? ['base', 'test'] : ['base']
   for (const name of seeds) {
@@ -62,6 +69,12 @@ async function seedData() {
     const source = path.join(bundledPacks, name)
     if (fs.existsSync(target) || !fs.existsSync(source)) continue
     await fsp.cp(source, target, { recursive: true })
+  }
+
+  const exampleDeckTarget = path.join(roots.decks, 'example.yml')
+  const exampleDeckSource = path.join(bundledDecks, 'example.yml')
+  if (!fs.existsSync(exampleDeckTarget) && fs.existsSync(exampleDeckSource)) {
+    await fsp.copyFile(exampleDeckSource, exampleDeckTarget)
   }
 
   const tutorialTarget = path.join(roots.base, 'tutorial')
@@ -92,6 +105,24 @@ function contentTypeOf(file) {
   return 'application/octet-stream'
 }
 
+async function loadRenderer(win) {
+  if (DEV_URL !== null) {
+    try {
+      await win.loadURL(DEV_URL)
+      return
+    } catch {
+      if (win.isDestroyed()) return
+      console.warn('开发页加载失败，回退到内置页面。')
+    }
+  }
+
+  try {
+    await win.loadURL(APP_ENTRY_URL)
+  } catch {
+    if (!win.isDestroyed()) console.error('内置页面加载失败。')
+  }
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
@@ -108,11 +139,8 @@ function createWindow() {
       sandbox: true,
     },
   })
-  if (DEV_URL) {
-    void win.loadURL(DEV_URL)
-  } else {
-    void win.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'))
-  }
+  installNavigationGuards(win.webContents, DEV_URL)
+  void loadRenderer(win)
   return win
 }
 
@@ -124,7 +152,17 @@ protocol.registerSchemesAsPrivileged([
 app.whenReady().then(async () => {
   await seedData()
 
+  const rendererRoot = path.join(app.getAppPath(), 'dist')
   protocol.handle('app', async (request) => {
+    const rendererFile = rendererFileOf(request.url, rendererRoot)
+    if (rendererFile !== null) {
+      try {
+        // 使用 Electron 的文件协议加载器读取构建产物，保留 MIME 类型和 asar 支持。
+        return await net.fetch(pathToFileURL(rendererFile).href)
+      } catch {
+        return new Response('not found', { status: 404 })
+      }
+    }
     const file = packsFileOf(request.url)
     if (file === null) return new Response('forbidden', { status: 403 })
     try {

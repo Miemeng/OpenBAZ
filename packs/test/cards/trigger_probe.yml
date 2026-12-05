@@ -1,0 +1,43 @@
+# 触发器探针（packs/test）—— 覆盖第 99 组新增的触发器能力
+#
+# 一张卡同时演示：
+# - 主动 `priority`（AO.5：整次行动取最大）与主动 `condition`（AN.5 = D，释放时判定）；
+# - `gain_stat` 造成的数值变化触发 `on_card_stat_changed`（带符号 `amount` + `stat` 可筛）；
+# - `apply_status` 施加的加速自然到期时广播 `on_card_haste_expired`（AP.2）。
+#
+# 用途：让回归基准覆盖"新增广播点真的会播、且参数齐全"，机制细节见 engine/triggers.test.ts。
+
+id: trigger_probe
+name: 触发器探针
+version: 1
+cooldown: 1.00
+size: small
+rarity: bronze
+stats:
+  atk: 3
+  value: 1
+tags: [human]
+description: 第 99 组触发器探针：主动优先级 / 条件、数值变化、状态到期各一条被动。
+abilities:
+  - id: 1
+    kind: active
+    priority: 7
+    condition: { cmp: gt, left: { ref: self.atk }, right: 0 }
+    actions:
+      - { do: deal_damage, target: enemy_player, amount: 2 }
+      - { do: gain_stat, target: all_own_cards, stat: atk, amount: 1 }
+  - id: 2
+    kind: active
+    priority: 7
+    actions:
+      - { do: apply_status, target: all_own_cards, status: haste, seconds: 0.25 }
+  - id: 3
+    kind: passive
+    trigger: { event: on_card_stat_changed, stat: [atk] }
+    actions:
+      - { do: shield, target: own_player, amount: 1 }
+  - id: 4
+    kind: passive
+    trigger: { event: on_card_haste_expired }
+    actions:
+      - { do: heal_player, target: own_player, amount: 1 }

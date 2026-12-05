@@ -32,12 +32,11 @@ actions:
   - do: gain_stat
     stat: atk
     amount: { ref: self.atk }
-    stackLimit: 5
     target: all_own_cards
 ```
 
 - `trigger` 里写**时机词**（清单见第 10 节）；`after_action` = 任意卡牌主动行动完成之后。
-- `priority` 1–10，数值大者先结算（与卡牌被动同台比较）。
+- `priority` 1–10，数值大者先结算（与卡牌被动、技能同台比较）。主动条目也可以写 `priority`：同一张卡的多条主动取最大值，作为整次主动行动的优先级。
 - **不写 `trigger`、也不写 `aura`** ⇒ 这条技能整局不结算，开局会播一条 `note`。
 
 ## 2. 纯光环技能
@@ -62,7 +61,7 @@ aura:
 
 ```yaml
 # 机制演示卡 emberPriest（节选：只留 DOT 那段，伤害段省略）
-multicast: 2              # 行动条满一次，整组主动效果连打 2 遍
+multicast: 2              # 行动条满一次，排入两个主动释放轮次
 stats:
   atk: 25
   burn: 3                 # 灼烧层数
@@ -79,23 +78,23 @@ abilities:
 
 注意：引擎对"同一条效果"有**每 20cs 一条**的节流，打不完的会顺延 —— `multicast` 不是瞬间爆发，而是"接着排"。
 
-## 4. 每 N 次行动才结算：`everyN`
+## 4. 每 N 个释放轮次触发 `everyN`
 
 ```yaml
 - id: 2
   kind: active
-  everyN: 3                  # 只在第 3、6、9… 次主动行动时结算
+  everyN: 3                  # 在本卡第 3、6、9… 个实际释放轮次结算
   actions:
     - do: shield
       target: own_player
       amount: { mul: [{ ref: self.shield }, 1.5] }
 ```
 
-`everyN` **只属于主动条目**（≥2）；整张卡的 `cooldown` 不变，只是这一条效果不每次都跑。
+`everyN` 只用于主动条目，最小值为 2。假设同一张卡写了 `multicast: 3`，普通攻击每轮都结算，上例护盾只在第 3 轮额外结算一次。后续满条时延续轮次计数。若卡面另有 `ammoCost`，一次满条的各轮共享这笔弹药费用。
 
 ## 5. 条件：什么时候才结算
 
-`condition` 只给**被动 / 技能**用（主动条目没有条件）。可以是单个比较，也可以用 `all` / `any` / `not` 组合：
+`condition` **被动 / 技能 / 主动**都可以写：被动与技能在离开队列、真正释放那一刻判定；主动在各轮释放时判定当轮入选效果的条件。条件失败时跳过这一轮，释放计数保持原值。可以是单个比较，也可以用 `all` / `any` / `not` 组合：
 
 ```yaml
 # ironWall 的被动：血量在 20%～60% 之间才治疗

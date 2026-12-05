@@ -86,6 +86,8 @@ interface BattleViewProps {
   readonly frameUrlOf: (card: Card) => string | null
   /** 技能图标 URL（`images/skills/<skill_id>.png`）；`null` = 没有图（回落技能名首字） */
   readonly skillIconUrlOf: (skillId: string) => string | null
+  /** 中线战报一句话（本帧第一条动作；空串 = 战斗进行中） */
+  readonly report?: string
 }
 
 /** 0–100 的百分比（分母非法时给 0，不抛错） */
@@ -125,6 +127,7 @@ export function BattleView({
   cardArtUrlOf,
   frameUrlOf,
   skillIconUrlOf,
+  report = '',
 }: BattleViewProps) {
   const frame = frames[index]
   const next = frames[index + 1]
@@ -136,44 +139,8 @@ export function BattleView({
   }
 
   return (
-    <section className="battle">
-      <BattlePlayer
-        side={1}
-        frame={frame}
-        next={next}
-        fraction={fraction}
-        shield={shieldShownAt(frames, index, 1, fraction)}
-        look={sides[1]}
-        highlights={highlights}
-        skillIconUrlOf={skillIconUrlOf}
-        floaters={floaters.filter((floater) => floater.targetKey === 'player:1')}
-      />
-      <FrameBoard
-        side={1}
-        frame={frame}
-        frameIndex={index}
-        frames={frames}
-        fraction={fraction}
-        cardOf={cardOf}
-        rarityColorOf={rarityColorOf}
-        cardArtUrlOf={cardArtUrlOf}
-        frameUrlOf={frameUrlOf}
-        highlights={highlights}
-        floaters={floaters}
-      />
-      <FrameBoard
-        side={2}
-        frame={frame}
-        frameIndex={index}
-        frames={frames}
-        fraction={fraction}
-        cardOf={cardOf}
-        rarityColorOf={rarityColorOf}
-        cardArtUrlOf={cardArtUrlOf}
-        frameUrlOf={frameUrlOf}
-        highlights={highlights}
-        floaters={floaters}
-      />
+    <section className="arena">
+      {/* 敌方（B 侧）在上、我方（A 侧）在下：镜像布局，中线夹两阵之间 */}
       <BattlePlayer
         side={2}
         frame={frame}
@@ -184,6 +151,49 @@ export function BattleView({
         highlights={highlights}
         skillIconUrlOf={skillIconUrlOf}
         floaters={floaters.filter((floater) => floater.targetKey === 'player:2')}
+      />
+      <FrameBoard
+        side={2}
+        frame={frame}
+        frameIndex={index}
+        frames={frames}
+        fraction={fraction}
+        cardOf={cardOf}
+        rarityColorOf={rarityColorOf}
+        cardArtUrlOf={cardArtUrlOf}
+        frameUrlOf={frameUrlOf}
+        highlights={highlights}
+        floaters={floaters}
+      />
+
+      <div className="midline">
+        <span className="mid-report">{report === '' ? '战斗进行中' : report}</span>
+        <span className="mid-time">{csToSeconds(frame.timeCs).toFixed(2)}s</span>
+      </div>
+
+      <FrameBoard
+        side={1}
+        frame={frame}
+        frameIndex={index}
+        frames={frames}
+        fraction={fraction}
+        cardOf={cardOf}
+        rarityColorOf={rarityColorOf}
+        cardArtUrlOf={cardArtUrlOf}
+        frameUrlOf={frameUrlOf}
+        highlights={highlights}
+        floaters={floaters}
+      />
+      <BattlePlayer
+        side={1}
+        frame={frame}
+        next={next}
+        fraction={fraction}
+        shield={shieldShownAt(frames, index, 1, fraction)}
+        look={sides[1]}
+        highlights={highlights}
+        skillIconUrlOf={skillIconUrlOf}
+        floaters={floaters.filter((floater) => floater.targetKey === 'player:1')}
       />
     </section>
   )

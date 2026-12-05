@@ -44,8 +44,8 @@ const DOT_KINDS: ReadonlySet<string> = new Set<DotKind>(['burn', 'poison', 'rege
  */
 const FORBIDDEN_APPLY_STATS: ReadonlySet<string> = new Set(['speed', 'haste', 'slow', 'freeze'])
 
-/** `mul` 通道再禁 `cdp` */
-const FORBIDDEN_MUL_STATS: ReadonlySet<string> = new Set(['speed', 'cdp', 'haste', 'slow', 'freeze'])
+/** `mul` 通道再禁 `cdp` / `cdFlat`：行动周期只吃平铺值（见 §18.8） */
+const FORBIDDEN_MUL_STATS: ReadonlySet<string> = new Set(['speed', 'cdp', 'cdFlat', 'haste', 'slow', 'freeze'])
 
 // ————————————————————————————————————————————————————————
 // 内部结构

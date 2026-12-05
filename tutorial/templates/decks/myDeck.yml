@@ -1,0 +1,17 @@
+# 教学模板阵容（tutorial/templates/decks/myDeck.yml）—— 供 `--deckA` / `--deckB` 使用
+#
+# 只引用教程模板包 tutorial/templates/packs 里的 myPack（myHero / myCard / mySkill），
+# 用来验证「教学包 + 阵容样例」这条接线：读取 → 校验 → 装配 → 对局。
+# 想复跑：
+#   node simulator/run.ts --pack tutorial/templates/packs --deckA tutorial/templates/decks/myDeck.yml --deckB tutorial/templates/decks/myDeck.yml --seed 42
+# 格式见《YAML 数据格式规范》阵容节；slot 为左端格号，1 基、1–10。
+
+name: 教学模板阵容
+hero: myHero
+
+cards:
+  - id: myCard
+    slot: 1
+
+skills:
+  - mySkill

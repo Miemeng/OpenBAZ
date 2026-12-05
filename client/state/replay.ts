@@ -327,6 +327,8 @@ export interface FloaterPart {
   readonly amount: number
   /** 来自持续效果时标注种类（灼烧 / 剧毒 / 再生） */
   readonly dot?: DotKind
+  /** 这一分量是暴击（来自 `FrameEvent.critical`；持续效果永远没有） */
+  readonly critical?: boolean
 }
 
 /** 锚点上的一条飘字（**同帧同目标同色调已合并**） */
@@ -342,6 +344,8 @@ export interface Floater {
   readonly parts: readonly FloaterPart[]
   /** 该锚点本条飘字的最早发生时刻（cs），用于同帧内排序 */
   readonly cs: number
+  /** 本条飘字里是否有暴击分量（有 ⇒ 主文加"暴击"标识、明细标题标注） */
+  readonly critical?: boolean
 }
 
 /** 可求和的色调 */
@@ -384,6 +388,11 @@ export function floaterLookOf(event: FrameEvent): { readonly tone: FloaterTone; 
     case 'on_card_slowed':
     case 'on_card_charged':
       return { tone: 'status' }
+    // `on_critical` 是**标记事件**：每个吃到倍率的目标一条、不带数值；画面上不另起飘字——
+    // 暴击标识由对应数值事件（`on_player_damaged` / `on_player_healed` / `on_shield_gained`）的
+    // `critical` 字段承载，否则同一个数字会被画两遍。
+    case 'on_critical':
+      return null
     default:
       return null
   }
@@ -454,6 +463,7 @@ export function buildFloaters(events: readonly FrameEvent[]): readonly Floater[]
     total: number
     parts: FloaterPart[]
     cs: number
+    critical: boolean
   }
   const groups = new Map<string, Group>()
 
@@ -463,20 +473,30 @@ export function buildFloaters(events: readonly FrameEvent[]): readonly Floater[]
     if (look === null) continue
 
     const amount = event.amount ?? 0
+    const critical = event.critical === true
     const part: FloaterPart = {
       event: event.event,
       amount,
       ...(look.dot === undefined ? {} : { dot: look.dot }),
+      ...(critical ? { critical: true } : {}),
     }
     const key = `${event.targetKey}|${look.tone}`
     const found = groups.get(key)
     if (found === undefined) {
-      groups.set(key, { targetKey: event.targetKey, tone: look.tone, total: amount, parts: [part], cs: event.cs })
+      groups.set(key, {
+        targetKey: event.targetKey,
+        tone: look.tone,
+        total: amount,
+        parts: [part],
+        cs: event.cs,
+        critical,
+      })
       continue
     }
     found.parts.push(part)
     if (SUMMED_TONES.has(look.tone)) found.total += amount
     else found.total = amount
+    if (critical) found.critical = true
   }
 
   return [...groups.values()]
@@ -486,6 +506,7 @@ export function buildFloaters(events: readonly FrameEvent[]): readonly Floater[]
       total: group.total,
       parts: group.parts,
       cs: group.cs,
+      ...(group.critical ? { critical: true } : {}),
     }))
     .sort((left, right) => left.cs - right.cs)
 }

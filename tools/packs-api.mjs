@@ -16,7 +16,8 @@
 //      相对路径的解析基准不稳定；而 `npm run dev` 一定在仓库根跑。
 //   ② **`loadPacks` 传相对路径 `'packs'`** —— 这样错误里的 `file` 字段是 `packs/test/cards/x.yml`
 //      这种人读形式（传绝对路径会带上 `D:\...`），客户端状态栏直接显示它。
-//   ③ **目录穿越防护** —— `resolve` 之后必须仍在该包的 `images/` 目录内。
+//   ③ **目录穿越防护** —— `packId` 只认 `packs/` 根下真实存在的直接子目录名，
+//      `resolve` 之后还必须仍在该包的 `images/` 目录内。
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -62,14 +63,48 @@ function segmentsOf(url) {
     .map((part) => decodeURIComponent(part))
 }
 
+/** `target` 是否命中 `base` 目录本身或落在其内部（用 `sep` 收边，避免 `packs2` 这类前缀误判） */
+function isWithin(base, target) {
+  return target === base || target.startsWith(base + sep)
+}
+
+/**
+ * `packId` 白名单 = `packs/` 固定根下真实存在的直接子目录名。
+ * 每次请求重新读取：开发期新增 / 删除包无需重启，也不依赖前端传来的任何数据。
+ * 根目录读不到时返回空集，按"包不存在"拒绝。
+ */
+function listPackIds() {
+  try {
+    return new Set(
+      readdirSync(PACKS_DIR, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
 /** 处理 `GET /api/packs/<packId>/images/<rest>`；找不到 / 越界都返回 JSON 错误（前端只在控制台看到） */
 function serveImage(res, segments) {
   const [, packId, kind, ...rest] = segments
   if (packId === undefined || kind !== 'images' || rest.length === 0) return false
 
+  // `..`、编码后的 `..`、含路径分隔符、以及不存在的目录都不在白名单里，解析图片路径前即拒绝
+  if (!listPackIds().has(packId)) {
+    sendJson(res, 400, { message: '非法路径' })
+    return true
+  }
+
   const baseDir = resolve(PACKS_DIR, packId, 'images')
+  // 白名单已保证 packId 是单个目录名；再验一次 images 根严格落在固定根内
+  if (!isWithin(PACKS_DIR, baseDir) || baseDir === PACKS_DIR) {
+    sendJson(res, 400, { message: '非法路径' })
+    return true
+  }
+
   const filePath = resolve(baseDir, ...rest)
-  if (filePath !== baseDir && !filePath.startsWith(baseDir + sep)) {
+  if (!isWithin(baseDir, filePath)) {
     sendJson(res, 400, { message: '非法路径' })
     return true
   }

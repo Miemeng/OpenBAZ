@@ -48,7 +48,7 @@ export interface SelectorQuery {
   /** 选卡牌还是玩家（缺省 `cards`）；`player` 时禁止 `tags` / `destroyed` */
   readonly zone?: 'cards' | 'player'
   /** 以「来源」直接取目标（`self` = 动作来源卡，`event` = 本次事件来源卡）；与其余筛选字段互斥 */
-  readonly from?: 'self' | 'event'
+  readonly from?: 'self' | 'event' | 'event_target'
   /** 以来源卡为基准的相对取法（目前只有 `adjacent`）；必须与 `from` 同用 */
   readonly relative?: 'adjacent'
   /** 相对方向（缺省 `both`）；必须与 `relative` 同用 */
@@ -132,7 +132,6 @@ export interface ActionSpec {
   readonly amount?: Expr
   readonly seconds?: Expr
   readonly duration?: Expr
-  readonly stackLimit?: number
   /**
    * 附魔 id（**仅 `do: enchant` 使用**）：要施加到目标卡上的那一件附魔。
    *
@@ -207,14 +206,41 @@ export interface Ability {
   /** 卡内唯一 id，品质继承按它定位覆盖条目 */
   readonly id: number
   readonly kind: AbilityKind
-  /** 数值大者优先；缺省 5，范围 1–10。**仅被动使用**——主动不走优先级比较 */
+  /**
+   * 数值大者优先；缺省 5，范围 1–10。
+   *
+   * - **被动**：每次释放时比较；
+   * - **主动**：挂在**整次主动行动**上（AO.5 = A）—— 同一张卡多条 `kind: active` 各写各的时，
+   *   整组取**最大**的那一个（数值大者优先）。
+   */
   readonly priority?: number
   /** 被动：时机词 */
-  readonly trigger?: { readonly event: string }
+  readonly trigger?: TriggerSpec
   readonly condition?: Condition
   readonly actions: readonly ActionSpec[]
   /** 仅本卡第 N 的整数倍次主动行动时结算（缺省每次） */
   readonly everyN?: number
+}
+
+/**
+ * 触发器声明（卡牌被动 / 技能共用）：时机词 + 收窄条件。
+ *
+ * - `target`：按**事件目标卡**筛选（只对带卡牌目标的事件有效）；只允许确定性卡牌选择器，
+ *   不得洗牌 / 排序 / 带 limit（否则同名被动的唤醒顺序会受随机数影响，破坏确定性）。
+ * - `stat`：只对 `on_card_stat_changed` 有效，按被改的属性名筛选（单个或数组）。
+ */
+export interface TriggerSpec {
+  readonly event: string
+  readonly target?: string | SelectorQuery
+  readonly stat?: string | readonly string[]
+  /**
+   * `immediate: true` = **在事件所属的结算单位末尾同步释放**：不进入 20cs 窗口队列、
+   * 不吃"每触发器每窗口一条"配额、不推迟到下一个 5cs 处理点（第 102 组）。
+   *
+   * 目前**只对 `on_player_lethal` 生效**：濒死窗口里全条件成立的条目按优先级依次执行，
+   * 每个来源每战一次。别的时机写它只在读取期报一条 NOTE，运行时仍按普通触发排队。
+   */
+  readonly immediate?: boolean
 }
 
 /**
@@ -271,6 +297,12 @@ export interface Card {
   readonly stats: Readonly<Record<string, number>>
   /** 行动条充满后主动行动的次数（缺省 1） */
   readonly multicast?: number
+  /**
+   * 每次主动行动的**弹药费用**（缺省 0 = 不耗弹）。
+   * 非负整数；>0 必须同时声明 `stats.ammo`。费用由引擎在首个真正结算的轮次前一次性扣除，
+   * 同一次行动的全部 `multicast` 轮次与多目标共享这笔费用。
+   */
+  readonly ammoCost?: number
   readonly tags?: readonly string[]
   readonly hiddenTags?: readonly string[]
   readonly abilities?: readonly Ability[]
@@ -323,7 +355,7 @@ export interface Skill {
    * 直接导致双方锁血打满 180s。绑上 trigger 后技能才真正只在自己该响的时机响。
    * **"选填"不等于"没有匹配条件就每帧结算"**：没有 trigger 就永远不进触发栈。
    */
-  readonly trigger?: { readonly event: string }
+  readonly trigger?: TriggerSpec
   /** 技能自带 stats 开放数值表（效果数值只能引用本技能 stats） */
   readonly stats: Readonly<Record<string, number>>
   readonly condition?: Condition
@@ -341,7 +373,7 @@ export interface Skill {
 // 运行时状态
 // ————————————————————————————————————————————————————————
 
-/** 一条数值修正（buff / debuff）。层数、时长、来源都要记，供 stackLimit 与刷新逻辑使用 */
+/** 一条数值修正（buff / debuff）。层数、时长、来源都要记，供后续刷新逻辑使用 */
 export interface StatModifier {
   readonly stat: string
   /** 可累加（同 stat、同 source 再次施加时叠加） */
@@ -349,7 +381,6 @@ export interface StatModifier {
   readonly source: string
   /** 剩余时长，单位 **cs**，整数；undefined = 常驻（会被刷新） */
   remainingCs?: number
-  readonly stackLimit?: number
 }
 
 /** 卡牌身上的状态（加速 / 减速 / 冰冻：独立计时、不互相覆盖） */
@@ -378,7 +409,14 @@ export interface BoardCard {
    * （减一个充满周期、余量结转）—— 效果本身要等**最近的效果处理点**（5cs 网格）才结算。
    */
   gaugeCs: number
-  /** 已**记账**的主动行动次数（每个行动 +1；`everyN` 与卡面角标用它计数） */
+  /**
+   * 弹药余量（`stats.ammo` 的局内副本，开战初始化；缺省 0）。
+   * `gain_stat` 可增减余量，主动行动费用由 `multicast` 各轮共享。
+   */
+  ammo?: number
+  /** 计数（`stats.cnt` 的局内副本，开战初始化；缺省 0）；只由 `gain_stat` 增减，可为负 */
+  cnt?: number
+  /** 已实际结算的主动释放轮数（每轮 +1；`everyN` 与卡面角标用它计数） */
   actionCount: number
   /** destroy 原语：失效（仍占位、不行动、被动停用） */
   destroyed: boolean
@@ -434,6 +472,45 @@ export interface PlayerState {
 }
 
 /**
+ * 主动行动**入栈瞬间**的暴击快照：率与倍率都已按来源的有效属性链取值并钳位。
+ *
+ * 入栈（`recordAction` 记账）时定格，结算期不再重读——这样 `multicast` 的第二轮
+ * 即便被光环抬高了暴击率，也仍用第一轮那一刻的快照（RW 2026-12-03 定稿）。
+ */
+export interface CritSnapshot {
+  /** 暴击率（百分数；0 = 永不暴击；允许超过 100） */
+  readonly chance: number
+  /** 额外乘区：暴击后声明值 = 暴击前声明值 × (1 + multiplier)；0 = 不缺省加成 */
+  readonly multiplier: number
+}
+
+/**
+ * 一次主动行动的弹药费用记录（`Card.ammoCost`）。
+ *
+ * 由 `recordAction` 创建、该次行动的每个 `multicast` 轮次共享同一个对象；
+ * 首个真正进入结算的轮次负责扣除并置 `paid`，后续轮次沿用结果、不再检查余额。
+ */
+export interface AmmoPayment {
+  /** 本次行动的费用（>0） */
+  readonly cost: number
+  /** 是否已扣（首个结算轮次置真） */
+  paid: boolean
+}
+
+/**
+ * 一次动作结算期的暴击状态。
+ *
+ * - `snapshot`：入栈快照；
+ * - `outcomes`：**按目标**懒掷骰的结果（同一目标在一次行动里只掷一次，整组效果共享）；
+ * - `hit`：真正吃到倍率的目标（用于广播 `on_critical`，没选到 / 数值非正的目标不算）。
+ */
+export interface CritResolve {
+  readonly snapshot: CritSnapshot
+  readonly outcomes: Map<PlayerId, boolean>
+  readonly hit: Set<PlayerId>
+}
+
+/**
  * 一次原语结算的观测结果（日志与触发器判定都读它）。字段固定，不遍历对象键。
  *
  * 定义在本文件（而非 primitives.ts）的原因：`log.ts` 与 `tick.ts` 都要用它，
@@ -463,6 +540,17 @@ export interface ActionEffect {
   /** 被护盾吸收的量（仅伤害有） */
   readonly absorbed: number
   /**
+   * **暴击前的声明值**（伤害 / 治疗 / 护盾，以及暴击生效的毒火层数）。
+   * 持续效果结算（周期跳伤）不写这个字段：它们本来就不参与暴击判定。
+   */
+  readonly baseAmount?: number
+  /** **暴击后的声明值**：未暴击时等于 `baseAmount`；暴击时 = `baseAmount × (1 + critMultiplier)`（不取整） */
+  readonly declaredAmount?: number
+  /** 本次是否暴击（只写在允许暴击的影响上；非主动来源 / 不可暴效果不写） */
+  readonly critical?: boolean
+  /** 来源的额外暴击乘区（未暴击时也记录，供界面展示"倍率"） */
+  readonly critMultiplier?: number
+  /**
    * 本次治疗**真正清掉**的灼烧层数（仅 `kind: 'heal'` 有；无灼烧时为 0）。
    * 预算 = `声明治疗量 × 0.05`（与实际恢复量无关），层数是唯一允许带小数的累加器 ⇒ 本字段也可能是小数。
    */
@@ -478,8 +566,14 @@ export interface ActionEffect {
    * 与 YAML 里 `duration` 的书写单位一致；内部信号存的是 cs（`BoardCard.statuses[].remainingCs`），
    * 这里另留一份作者可见的秒数，供卡牌状态类事件广播当参数。
    */
-  /** 本次施加的卡牌状态时长，**单位 = 秒**（仅 `kind: 'status'` 有）。 */
   readonly durationSeconds?: number
+  /**
+   * 本次状态结算**前**该状态的剩余时长（秒，`0` = 首次施加）。
+   * 仅 `kind: 'status'` 有（AP.1）。
+   */
+  readonly remainingBeforeSeconds?: number
+  /** 本次状态结算**后**该状态的剩余时长（秒，≥ `durationSeconds` 当且仅当是延长）。仅 `kind: 'status'` 有 */
+  readonly remainingAfterSeconds?: number
   /** 本次施加的附魔 id（仅 `kind: 'enchant'` 有） */
   readonly enchantId?: string
   /**
@@ -522,6 +616,8 @@ export interface ActionLog {
   readonly sourceKind: 'active' | 'passive' | 'skill' | 'dot'
   /** 本 cs 内的结算序号（1 基），用于展示同一 cs 内各条结算的优先级顺序 */
   readonly ordinal: number
+  /** 本条动作是**首个结算轮次**时，这次主动行动扣除的弹药费用（结构化的耗弹记录；其余条目没有） */
+  readonly ammoSpent?: number
   readonly effects: readonly ActionEffect[]
 }
 
@@ -557,7 +653,6 @@ export type LogLevel = 'error' | 'warn' | 'note' | 'info' | 'debug'
  *   （第 3 条：`zone: player` 上的卡牌专属排序键被忽略）；
  * - `aura.dot_warning`：`engine/aura.ts`（光环把 `burn` / `poison` 施加给玩家，暂定 WARN）；
  * - `aura.entered` / `aura.exited`：`engine/aura.ts` 的 `refreshAuras` 做 diff（INFO 级）；
- * - `stack_limit.truncated` 仍是**已定案但尚未实现**的预留码（`stackLimit` 批次落地时接入；⚠️ 码名是**线上字面量**、不随字段改名，见  日志约定）；
  * - `heal.negative_amount`：`engine/primitives.ts` 的 `heal_player` 结算入口（声明治疗量为负时**先记再抛错**、中止对局）。
  */
 export type MessageCode =
@@ -567,7 +662,6 @@ export type MessageCode =
   | 'aura.dot_warning'
   | 'aura.entered'
   | 'aura.exited'
-  | 'stack_limit.truncated'
   | 'heal.negative_amount'
 
 /**
@@ -654,6 +748,11 @@ export interface BattleOptions {
    * 开与不开的日志逐字节相同）；③ **默认关闭** ⇒ CLI / 批量模拟的开销与输出不变。
    */
   readonly captureFrames?: boolean
+  /**
+   * 限流窗口长度（cs，缺省 `TRIGGER_FRAME_CS` = 20）。**引擎配置项**（AN.3 = A）：1.0 前提供给宿主 / 工具
+   * 调整"每触发器每窗口至多释放一条"的窗口粒度；**不是 YAML 键**。必须是 `EFFECT_TICK_CS`（5cs）的整数倍。
+   */
+  readonly releaseWindowCs?: number
 }
 
 // ————————————————————————————————————————————————————————
@@ -793,12 +892,19 @@ export interface FrameCard {
   /** 行动条累积进度（cs） */
   readonly gaugeCs: number
   /**
+   * 本帧剩余弹药（`stats.ammo` 的实例余量）。
+   *
+   * **省略** = 这张卡没有配置弹药；`0` = 已配置且打空。战斗视图、回放与摆盘预览共用这一读数。
+   */
+  readonly ammo?: number
+  /**
    * 行动条充满周期（cs）—— 进度条百分比的**分母**，只能由引擎给。
    * `null` = 本帧没有可用周期：`cooldown: -1` 的纯被动卡，或**冰冻**（速度 = 0）。
    * 两者由 `statuses` 区分；回放器向右推进时可沿用上一帧的非 `null` 值，
    * 以便冰冻期间仍能画出"冻结的进度"。
    */
   readonly periodCs: number | null
+  /** 已实际结算的主动释放轮数。 */
   readonly actionCount: number
   readonly destroyed: boolean
   /** 已合成光环与 buff 的实时数值（**按键名升序**；不含 `speed`，见下） */
@@ -871,6 +977,11 @@ export interface FrameEvent {
   readonly slot?: number
   /** 伤害 / 治疗 / 护盾 / 层数 / 推进秒数…（按事件词给，缺省 = 该事件不带这个量） */
   readonly amount?: number
+  /**
+   * 本次伤害是否暴击（仅 `on_player_damaged` / `on_critical` 有；持续效果结算**永远不暴击**）。
+   * 表现层用它给飘字加"暴击"标识，不必再回查日志文本。
+   */
+  readonly critical?: boolean
 }
 
 /**

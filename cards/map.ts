@@ -39,6 +39,7 @@ import type {
   Expr,
   SelectorQuery,
   Skill,
+  TriggerSpec,
 } from '../engine/types.ts'
 import type {
   AbilityDto,
@@ -52,6 +53,7 @@ import type {
   RarityDto,
   SelectorDto,
   SkillDto,
+  TriggerDto,
 } from './schema.ts'
 import { DEFAULT_SLOTS } from './schema.ts'
 import { resolveRarityEconomy } from './economy.ts'
@@ -133,7 +135,6 @@ export function mapAction(dto: ActionDto): ActionSpec {
   if (dto.amount !== undefined) spec.amount = mapExpr(dto.amount)
   if (dto.seconds !== undefined) spec.seconds = mapExpr(dto.seconds)
   if (dto.duration !== undefined) spec.duration = mapExpr(dto.duration)
-  if (dto.stackLimit !== undefined) spec.stackLimit = dto.stackLimit
   // ⚠️ 每个字段都必须**显式映射**（本文件不写通用 snake→camel 转换器）：
   //    漏一行 ⇒ 该参数在引擎侧恒为 undefined，而引擎按"没给这个参数"静默处理 ⇒ **不报错、不打日志**
   if (dto.enchant !== undefined) spec.enchant = dto.enchant
@@ -155,6 +156,19 @@ export function mapAura(dto: AuraDto): AuraDef {
   return aura
 }
 
+/** 触发器：DTO → 引擎 `TriggerSpec`（`target` / `stat` / `immediate` 原样透传，AP.3 / AP.4 / 第 102 组）。 */
+export function mapTrigger(dto: TriggerDto): TriggerSpec {
+  const trigger: Mutable<TriggerSpec> = { event: dto.event }
+  if (dto.target !== undefined) {
+    trigger.target = typeof dto.target === 'string' ? dto.target : mapSelector(dto.target)
+  }
+  if (dto.stat !== undefined) {
+    trigger.stat = typeof dto.stat === 'string' ? dto.stat : [...dto.stat]
+  }
+  if (dto.immediate !== undefined) trigger.immediate = dto.immediate
+  return trigger
+}
+
 /** 一条能力。 */
 export function mapAbility(dto: AbilityDto): Ability {
   const ability: Mutable<Ability> = {
@@ -163,7 +177,7 @@ export function mapAbility(dto: AbilityDto): Ability {
     actions: dto.actions.map((action) => mapAction(action)),
   }
   if (dto.priority !== undefined) ability.priority = dto.priority
-  if (dto.trigger !== undefined) ability.trigger = { event: dto.trigger.event }
+  if (dto.trigger !== undefined) ability.trigger = mapTrigger(dto.trigger)
   if (dto.condition !== undefined) ability.condition = mapCondition(dto.condition)
   if (dto.everyN !== undefined) ability.everyN = dto.everyN
   return ability
@@ -205,6 +219,7 @@ export function mapCard(dto: CardDto, options: MapCardOptions = {}): Card {
   if (owner !== undefined) card.owner = owner
   if (dto.description !== undefined) card.description = resolveText(dto.description, options.locale)
   if (dto.multicast !== undefined) card.multicast = dto.multicast
+  if (dto.ammoCost !== undefined) card.ammoCost = dto.ammoCost
   if (dto.tags !== undefined) card.tags = [...dto.tags]
   if (dto.hiddenTags !== undefined) card.hiddenTags = [...dto.hiddenTags]
   if (dto.abilities !== undefined) card.abilities = dto.abilities.map((ability) => mapAbility(ability))
@@ -225,7 +240,7 @@ export function mapSkill(dto: SkillDto, locale?: string): Skill {
   }
   if (dto.priority !== undefined) skill.priority = dto.priority
   if (dto.description !== undefined) skill.description = resolveText(dto.description, locale)
-  if (dto.trigger !== undefined) skill.trigger = { event: dto.trigger.event }
+  if (dto.trigger !== undefined) skill.trigger = mapTrigger(dto.trigger)
   if (dto.condition !== undefined) skill.condition = mapCondition(dto.condition)
   if (dto.aura !== undefined) skill.aura = mapAura(dto.aura)
   return skill

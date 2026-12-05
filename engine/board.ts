@@ -147,6 +147,8 @@ export function buildBoardCards(side: PlayerId, placements: readonly Placement[]
     instanceId: `${side}-${placement.card.id}-${String(placement.slot)}`,
     gaugeCs: 0,
     actionCount: 0,
+    ammo: Math.max(0, placement.card.stats['ammo'] ?? 0),
+    cnt: placement.card.stats['cnt'] ?? 0,
     destroyed: false,
     stats: [],
     statuses: [],

@@ -51,8 +51,8 @@ hiddenTags: []           # 隐藏词条：不显示在卡面；**只参与商店
 abilities:
   - id: 1                # 卡内唯一、不可重复（供 inheritOverride 按 id 定位覆盖）
     kind: active         # active = 挂行动条；passive = 挂触发器
-    # everyN: 3          # 仅 active：只在本卡第 3、6、9… 次主动行动时结算（≥2；缺省每次都结算）
-                         # ⚠️ 本模板只有这一条主动效果 ⇒ 写 everyN: 3 会让它**只在第 3 次行动时**才触发
+    # everyN: 3          # 仅 active：本卡第 3、6、9… 个实际释放轮次结算（≥2；缺省每轮）
+                         # 本模板只有这一条主动效果，写 everyN: 3 时前两轮计数，第 3 轮才结算该效果
     actions:
       - do: deal_damage          # 动作原语（封闭词表 8 条）
         target: enemy_player     # 伤害只能作用于**玩家**（打卡牌 = 校验期错误）
@@ -71,8 +71,7 @@ abilities:
       - do: gain_stat
         stat: atk
         amount: 2            # buff 类加值**允许字面量**
-        stackLimit: 5        # 层数上限：达上限后替换同 stat、同 source 最早一层并刷新时长
-        target: self
+        target: self         # 同 stat、同 source 的修正直接累加（属性机制批之前没有层数上限）
                              # ⚠️ `duration` 只在「gain_stat + 玩家目标 + burn/poison/regen」通道允许；
                              #    卡牌侧属性修正是**永久**的（不加 duration）。要在卡牌侧加时长，需先扩展规范。
 

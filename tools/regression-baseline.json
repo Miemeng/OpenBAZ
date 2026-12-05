@@ -1,6 +1,6 @@
 {
   "note": "确定性回归基准 —— 由 `node tools/regression-check.mjs --update` 生成。口径有意变更后才能重跑 --update，并须在登记。",
-  "packageVersion": "0.1.0",
+  "packageVersion": "0.2.0",
   "scenarios": {
     "tutorial-deck-seed42": {
       "args": [
@@ -8,13 +8,13 @@
         "--pack",
         "tutorial/templates/packs",
         "--deckA",
-        "decks/example.yml",
+        "tutorial/templates/decks/myDeck.yml",
         "--deckB",
-        "decks/example.yml",
+        "tutorial/templates/decks/myDeck.yml",
         "--seed",
         "42"
       ],
-      "sha256": "2f7e2df92658ab14473cf1290f517b4420204aff0433d910d0f3b8041949fdf8",
+      "sha256": "79cdf7f4643013e3a576eb25cfd9fb61266c02e935c5147d4bf14696ed839ad0",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=725 全局帧=14500（145.00s）===",
@@ -27,13 +27,13 @@
         "--pack",
         "tutorial/templates/packs",
         "--deckA",
-        "decks/example.yml",
+        "tutorial/templates/decks/myDeck.yml",
         "--deckB",
-        "decks/example.yml",
+        "tutorial/templates/decks/myDeck.yml",
         "--seed",
         "1"
       ],
-      "sha256": "9e230812cafb93f0eaae45a810042980056f2a035a6e295da1f32ee38e59bd43",
+      "sha256": "35971197d3ba08439f9c342d5e59dc6b99bcfb69d25dc2409a7d6770d7a1e712",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=725 全局帧=14500（145.00s）===",
@@ -46,13 +46,13 @@
         "--pack",
         "tutorial/templates/packs",
         "--deckA",
-        "decks/example.yml",
+        "tutorial/templates/decks/myDeck.yml",
         "--deckB",
-        "decks/example.yml",
+        "tutorial/templates/decks/myDeck.yml",
         "--seed",
         "20261005"
       ],
-      "sha256": "7f9db756bf2842eda282cf3d81529e1e77b9157a22284080076e5fb22e97637e",
+      "sha256": "079f9ddee40009a18a2d32700ee5d70ac34d834847043714a1e017d9d1c48ce9",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
         "time": "=== 用时：触发帧=725 全局帧=14500（145.00s）===",
@@ -69,10 +69,10 @@
         "--seed",
         "42"
       ],
-      "sha256": "3e7c1d8a3612f42c435f3a2eadfea641a9b108b4dd72105d619bd8ab50223b9b",
+      "sha256": "174e3d01345d4eabf4841d9f3516d6d62e7258af33cba99e64f76abf524166dc",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
-        "time": "=== 用时：触发帧=75 全局帧=1500（15.00s）===",
+        "time": "=== 用时：触发帧=60 全局帧=1200（12.00s）===",
         "final": "=== 终局血量：玩家A 0　玩家B 300 ==="
       }
     },
@@ -86,10 +86,10 @@
         "--seed",
         "7"
       ],
-      "sha256": "f79d399f8912573bcc0590be11060ed9bf4cf5140af77959c244e773a4a8db9b",
+      "sha256": "0128bac94ad2a8320012dcfd1b827326812f8f887c8055edc35526f090e7251f",
       "summary": {
         "result": "=== 结果：玩家B 获胜（血量归零）===",
-        "time": "=== 用时：触发帧=80 全局帧=1600（16.00s）===",
+        "time": "=== 用时：触发帧=75 全局帧=1500（15.00s）===",
         "final": "=== 终局血量：玩家A 0　玩家B 300 ==="
       }
     }

@@ -34,10 +34,9 @@ describe('localeNameOf（从 `--locale` 取值里取语言名）', () => {
 describe('loadLocaleTable（读真实的 locales/zh-CN.yml）', () => {
   const file = join(REPO_ROOT, 'locales', 'zh-CN.yml')
 
-  it('读出 8 条消息码，模板文本与内置中文一致', () => {
+  it('读出 7 条消息码，模板文本与内置中文一致', () => {
     const table = loadLocaleTable(file)
-    expect(Object.keys(table).length).toBeGreaterThanOrEqual(8)
-    expect(table['stack_limit.truncated']).toBe('{stat} 已达层数上限 {limit}，本次叠加被截断')
+    expect(Object.keys(table).length).toBeGreaterThanOrEqual(7)
     expect(table['selector.type_mismatch']).toContain('{selector}')
     expect(table['aura.entered']).toContain('{value}')
     expect(table['heal.negative_amount']).toContain('{amount}')

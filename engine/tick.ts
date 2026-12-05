@@ -16,7 +16,7 @@
 
 // 三级节拍——本文件的循环结构就是它的直接映射：
 //   - **全局帧（1cs）** 是唯一推进步长：每 cs 推进"持续效果周期 + 卡牌状态计时 + 行动条"，
-//     并做因果点胜负判定。**行动条满只在那一 cs "记账"**（归零 + `actionCount+1` + 入队 + 内部事件
+//     并做因果点胜负判定。**行动条满只在那一 cs "记账"**（归零 + 入队 + 内部事件
 //     `active_action`），**效果不在这里结算**；
 //   - **效果处理点（5cs，`EFFECT_TICK_CS`）** 才结算：唤醒 → 释放 → 按优先级结算
 //     （主动效果与被动 / 技能同队）；行动条满的效果最多等 0.04s；
@@ -38,6 +38,7 @@ import {
   advanceActionBar,
   advanceCardStatuses,
   actionPeriodCs,
+  assertValidBattleInput,
   consumeActionBar,
   createBattleState,
   effectiveDotStacks,
@@ -45,11 +46,13 @@ import {
   opponentOf,
   pruneCardStatuses,
   speedMultiplier,
+  syncActionBarPeriod,
 } from './state.ts'
 import { DOT_STAT_KEYS } from './stat-keys.ts'
-import { advanceDots, applyAction } from './primitives.ts'
+import { advanceDots, applyAction, critSnapshotOf } from './primitives.ts'
 import { refreshAuras } from './aura.ts'
 import { evaluateCardFilter, evaluateCondition, type EvalContext } from './expr.ts'
+import { selectTargets } from './selectors.ts'
 import { DEFAULT_LOG_LEVEL, formatAction, formatMessage } from './log.ts'
 import { recordMessage, recordSelectorMismatch } from './messages.ts'
 import type {
@@ -62,7 +65,11 @@ import type {
   BoardCard,
   CardStatusKind,
   Condition,
+  CritResolve,
+  CritSnapshot,
+  AmmoPayment,
   DotKind,
+  TriggerSpec,
   FrameCard,
   FrameDot,
   FrameEvent,
@@ -104,6 +111,18 @@ interface PendingAction {
   readonly tieBreak: number
   /** 主动行动：`kind: active` 的挂靠效果（**无内置普攻**）；被动/技能：动作列表 */
   readonly actions: readonly ActionLogSpec[]
+  /** 本轮主动释放的卡牌；只有实际结算才推进该卡的 `actionCount`。 */
+  readonly activeCard?: BoardCard
+  /**
+   * 主动行动**入栈瞬间**的暴击快照；被动 / 技能没有它（永不暴击）。
+   * 结算期用这份快照，而不是重读属性——见 `CritSnapshot` 的说明。
+   */
+  readonly crit?: CritSnapshot
+  /**
+   * 这次主动行动的弹药费用记录（`multicast` 各轮共享同一对象）。
+   * `paid` 由**首个真正进入结算的轮次**置真——见 `applyAll` 的付费逻辑。
+   */
+  readonly ammoPayment?: AmmoPayment
 }
 
 interface ActionLogSpec {
@@ -180,6 +199,7 @@ function makeContext(
   vars: EventVars,
   selfStats?: Readonly<Record<string, number>>,
   logLevel: LogLevel = DEFAULT_LOG_LEVEL,
+  crit?: CritResolve,
 ): EvalContext {
   return {
     state,
@@ -187,6 +207,7 @@ function makeContext(
     self,
     tick: state.triggerFrame,
     ...(selfStats === undefined ? {} : { selfStats }),
+    ...(crit === undefined ? {} : { crit }),
     side,
     vars,
     logLevel,
@@ -228,6 +249,13 @@ interface TriggerSource {
   readonly selfStats?: Readonly<Record<string, number>>
   /** 触发本被动 / 技能的事件参数快照（入队时记下来，结算时重建上下文用） */
   readonly vars: EventVars
+  /**
+   * 主动行动入栈时的暴击快照（`recordAction` 记账那一刻定格）。
+   * 只对 `sourceKind: 'active'` 有值；被动与技能不写 ⇒ 永不暴击。
+   */
+  readonly crit?: CritSnapshot
+  /** 这次主动行动的弹药费用记录（`multicast` 各轮共享同一对象） */
+  readonly ammoPayment?: AmmoPayment
 }
 
 /**
@@ -276,6 +304,9 @@ function toFrameEvent(
   // 对外统一收口成 `amount`（每个事件只会用到其中**一个**键，故串成一个回退链即可）
   const amount = vars['amount'] ?? vars['overflow'] ?? vars['duration'] ?? vars['heal'] ?? vars['damage']
   const slotIndex = vars['slot_index']
+  // 暴击标记由可暴击的数值事件携带（`on_player_damaged` / `on_player_healed` / `on_shield_gained`，
+  // 值为 1）；`on_critical` 只有 `player`、不带数值，其余事件不写该字段
+  const critical = vars['critical']
   return {
     cs,
     event,
@@ -285,6 +316,7 @@ function toFrameEvent(
     ...(isBoardCard(card) ? { instanceId: card.instanceId, slot: card.slot } : {}),
     ...(typeof amount === 'number' ? { amount } : {}),
     ...(typeof slotIndex === 'number' ? { slot: slotIndex + 1 } : {}),
+    ...(critical === 1 ? { critical: true } : {}),
   }
 }
 
@@ -440,7 +472,7 @@ class EventQueue {
    * **释放**：每个触发器本窗口放一条（队首起，遇到条件为真的就结算）。
    *
    * - **条件用当时状态判**（`makeContext` 取的是当前 `state`）；
-   * - 条件为假的条目**直接丢弃**（不占本窗口的释放机会，继续看下一条 ⇒ 队列必然收敛）；
+   * - 条件为假的条目直接丢弃。主动轮次空过，其余轮次仍按窗口顺延；被动和技能继续看下一条。
    * - 来源卡已 `destroyed` 的**被动 / 技能**条目一并丢弃（沿用"destroyed 卡的被动停用"）；
    *   **主动行动例外** —— "行动已记账 ⇒ 效果照常结算"（《待办》§七 第 4 条），不因来源卡失效而丢；
    * - 释放顺序按触发器键升序 ⇒ **确定性**（同一局两次跑顺序一致）。
@@ -457,7 +489,13 @@ class EventQueue {
         const self = entry.self
         if (entry.sourceKind !== 'active' && self !== null && self.destroyed) continue // 来源卡已失效 ⇒ 丢弃该条
         const context = makeContext(state, entry.side, self, entry.vars, entry.selfStats, logLevel)
-        if (!evaluateCondition(entry.condition, context)) continue // 当时状态下条件为假 ⇒ 丢弃
+        const activeCard = entry.sourceKind === 'active' ? self : null
+        const plan = activeCard === null ? entry : activePlanFor(activeCard, entry.actions)
+        if (!evaluateCondition(plan.condition, context)) {
+          if (activeCard === null) continue
+          this.released.add(key)
+          break
+        }
         this.queue.push({
           pending: {
             tick: state.triggerFrame,
@@ -467,7 +505,10 @@ class EventQueue {
             priority: entry.priority,
             loadOrder: entry.loadOrder,
             tieBreak: entry.tieBreak,
-            actions: entry.actions,
+            actions: plan.actions,
+            ...(activeCard === null ? {} : { activeCard }),
+            ...(entry.crit === undefined ? {} : { crit: entry.crit }),
+            ...(entry.ammoPayment === undefined ? {} : { ammoPayment: entry.ammoPayment }),
           },
           context,
         })
@@ -490,6 +531,22 @@ class EventQueue {
     this.releases.clear()
     this.released.clear()
   }
+
+  /**
+   * 丢弃**同一次行动**（共享同一份 `ammoPayment`）仍待结算 / 待释放的条目。
+   *
+   * 一次行动可能压了 `multicast` 的多条释放条目：若其中一条因缺弹被退回，
+   * 其余条目若留在队列里，会在补弹后与"下一 cs 重新记账"的那次行动叠成两次出手。
+   * 注意只清这一份费用对象对应的条目 —— 同卡**其它**已记账行动各自排队、各自结算。
+   */
+  discardAction(payment: AmmoPayment): void {
+    this.queue = this.queue.filter((item) => item.pending.ammoPayment !== payment)
+    for (const [key, list] of this.releases) {
+      const kept = list.filter((entry) => entry.ammoPayment !== payment)
+      if (kept.length === 0) this.releases.delete(key)
+      else this.releases.set(key, kept)
+    }
+  }
 }
 
 /** 排序规则：priority 降序 → loadOrder 升序 → tieBreak 升序 */
@@ -502,10 +559,9 @@ function comparePending(left: PendingAction, right: PendingAction): number {
 /**
  * **记账**：把本 cs 达满的卡"用掉这一次行动"，但**不结算效果**。
  *
- * 一次记账（同一 cs 完成）做三件事：
+ * 一次记账（同一 cs 完成）做两件事：
  * 1. `gaugeCs -= periodCs`（余量结转）—— 行动条**立刻归零**；
- * 2. `actionCount += 1` —— `everyN` / 卡面角标据此计数（一次行动只加一次）；
- * 3. 广播**内部事件** `active_action`（只记账，进帧快照），并把这次行动的效果压进待释放队列
+ * 2. 广播**内部事件** `active_action`（只记账，进帧快照），并把这次行动的各轮压进待释放队列
  *    —— 效果由**最近的效果处理点**（5cs 网格，见 `EFFECT_TICK_CS`）结算。
  *
  * 顺序口径 = `loadOrder` 升序（先本方后敌方、各自从左到右）⇒ 与摆盘数组次序无关。
@@ -521,12 +577,19 @@ function recordReadyActions(state: BattleState, queue: EventQueue, recordedThisC
     for (const boardCard of state.players[side].board) {
       if (boardCard.destroyed) continue
       if (recordedThisCs.has(boardCard.instanceId)) continue
-      if (boardCard.gaugeCs < actionPeriodCs(boardCard)) continue
+      if (boardCard.gaugeCs < actionPeriodCs(boardCard, state)) continue
       ready.push(boardCard)
     }
   }
   ready.sort((left, right) => left.loadOrder - right.loadOrder)
   for (const boardCard of ready) {
+    // 弹药不足 ⇒ 行动条停在满条、等补弹（RW 2026-12-05）；下一 cs 仍会重试。
+    // 条必须**夹回满条**：否则等待的每一 cs 都会继续累积，补弹后会一次补跑好几轮。
+    const cost = boardCard.card.ammoCost ?? 0
+    if (cost > 0 && (boardCard.ammo ?? 0) < cost) {
+      boardCard.gaugeCs = actionPeriodCs(boardCard, state)
+      continue
+    }
     recordedThisCs.add(boardCard.instanceId)
     recordAction(state, queue, boardCard)
   }
@@ -536,16 +599,14 @@ function recordReadyActions(state: BattleState, queue: EventQueue, recordedThisC
  * 一张卡的一次行动：**只记账**（见 `recordReadyActions`）。
  *
  * - `multicast: N` ⇒ 压 **N 条**释放条目（《待办》§七 第 3 条）⇒ 第 2 条起会顺延到后续窗口；
- * - `everyN` 按**本次行动的序号**（`actionCount`）过滤 —— 记账这一刻就确定，与之后状态无关；
+ * - 每轮释放时用本卡下一次出手的序号选 `everyN` 效果；真正结算才推进 `actionCount`。
  * - 释放条目的**键 = `<方>|<实例id>`**（每张卡一个）⇒ 限流粒度 = "每卡每 20cs 至多一条"。
  */
 function recordAction(state: BattleState, queue: EventQueue, boardCard: BoardCard): void {
-  boardCard.actionCount += 1
-  const actionIndex = boardCard.actionCount
   const side = boardCard.owner
 
   // 条归零：减一个充满周期、余量结转（这一 cs 立刻生效）
-  consumeActionBar(boardCard)
+  consumeActionBar(boardCard, state)
 
   // 本次行动的事件参数：`{ var: card }` / `{ var: slot_index }` / `after_action` 都从这里取
   const vars: MutableEventVars = {
@@ -559,48 +620,59 @@ function recordAction(state: BattleState, queue: EventQueue, boardCard: BoardCar
   // 内部事件：只记账（进帧快照的 `events`）；不对外开放、不进时机词词典
   queue.broadcast(ACTIVE_ACTION_EVENT, vars, `active:${boardCard.instanceId}`, '-', state.timeCs)
 
-  const specs = activeSpecsFor(boardCard, actionIndex)
   // 没有主动效果也照样入队：一次行动 = 一条释放条目（`actions` 为空是合法的，"使用了这张卡"
   // 仍要广播 `after_action`）—— 与旧的"无条件广播"口径一致。
-  const multicast = boardCard.card.multicast ?? 1
+  const multicast = Math.max(1, (boardCard.card.multicast ?? 1) + effectiveStat(state, boardCard, 'multicast'))
+  // 主动优先级（AO.5 = A）：挂在**整次行动**上；多条 active 各写各的取最大，都不写 = 缺省 5。
+  const activePriorities = (boardCard.card.abilities ?? [])
+    .filter((ability) => ability.kind === 'active')
+    .map((ability) => ability.priority)
+    .filter((priority): priority is number => priority !== undefined)
+  const priority = activePriorities.length > 0 ? Math.max(...activePriorities) : DEFAULT_PRIORITY
+  const ammoCost = boardCard.card.ammoCost ?? 0
+  const ammoPayment: AmmoPayment | undefined = ammoCost > 0 ? { cost: ammoCost, paid: false } : undefined
+  // 附魔附加动作和暴击属性在入队时快照，整次行动的每轮共用。
+  const enchantActions = (activeEnchantOf(boardCard)?.actions ?? []).map((spec) => ({ spec, self: boardCard, side }))
+  const crit = critSnapshotOf(state, boardCard)
   for (let round = 0; round < multicast; round += 1) {
     queue.pushRelease(`${String(side)}|${boardCard.instanceId}`, {
       actor: boardCard.instanceId,
       sourceKind: 'active',
-      // 主动效果与被动**同队**比较（《待办》§七 第 2 条）：priority 取缺省值，先后由 loadOrder / tieBreak 决定
-      priority: DEFAULT_PRIORITY,
+      priority,
       loadOrder: boardCard.loadOrder,
       tieBreak: round,
-      actions: specs,
+      actions: enchantActions,
       condition: undefined,
       side,
       self: boardCard,
       vars,
+      crit,
+      ...(ammoPayment === undefined ? {} : { ammoPayment }),
     })
   }
 }
 
-/**
- * 本次行动要跑的效果：卡面 `kind: active` 的条目按书写顺序；
- * `everyN` 不在第 N 的整数倍次行动时跳过（`actionIndex` = 本卡第几次行动，1 基）。
- *
- * 主动效果**不走 `condition`**（与旧口径一致：主动条目没有前置条件）——故释放时条件恒为真。
- */
-function activeSpecsFor(boardCard: BoardCard, actionIndex: number): ActionLogSpec[] {
-  const specs: ActionLogSpec[] = []
-  const abilities = (boardCard.card.abilities ?? []).filter((ability) => ability.kind === 'active')
+/** 按下一次实际出手的序号选效果，入选效果的主动条件取「且」。 */
+function activePlanFor(boardCard: BoardCard, enchantActions: readonly ActionLogSpec[]) {
+  const releaseIndex = boardCard.actionCount + 1
+  const abilities = (boardCard.card.abilities ?? []).filter(
+    (ability) => ability.kind === 'active' && (ability.everyN === undefined || releaseIndex % ability.everyN === 0),
+  )
+  const actions: ActionLogSpec[] = []
   for (const ability of abilities) {
-    if (ability.everyN !== undefined && actionIndex % ability.everyN !== 0) continue
-    for (const spec of ability.actions) specs.push({ spec, self: boardCard, side: boardCard.owner })
+    for (const spec of ability.actions) actions.push({ spec, self: boardCard, side: boardCard.owner })
   }
-  // 附魔的附加组（AD.1 = A）：追加在**本卡主动效果的末尾**，作为同一次行动的一部分。
-  // 因为它在 `specs` 里，`multicast: N` 的**每一条重复**都各带一份（RW 口径：附魔也参与 multicast）。
-  // 卡面没有 kind: active 的条目也照样追加 —— "这张卡行动了"就包括它的附魔。
-  const enchant = activeEnchantOf(boardCard)
-  for (const spec of enchant?.actions ?? []) {
-    specs.push({ spec, self: boardCard, side: boardCard.owner })
-  }
-  return specs
+  for (const action of enchantActions) actions.push(action)
+  const activeConditions = abilities
+    .map((ability) => ability.condition)
+    .filter((condition): condition is Condition => condition !== undefined)
+  const condition: Condition | undefined =
+    activeConditions.length === 0
+      ? undefined
+      : activeConditions.length === 1
+        ? activeConditions[0]
+        : { all: activeConditions }
+  return { actions, condition }
 }
 
 /**
@@ -631,13 +703,193 @@ export function checkOutcome(state: BattleState): boolean {
   return false
 }
 
-/** 结算持续效果跳伤/回血并立刻判定胜负 */
-function advanceDotsAndCheck(
+/**
+ * 濒死窗口（第 102 组 / AP.5–6）：结算单位末尾、终局确认前的**同步**复活机会。
+ *
+ * 与普通触发的区别（`trigger.immediate: true`）：
+ * 1. **不排队**：不进 20cs 窗口的待释放队列、不吃"每触发器每窗口一条"配额；
+ * 2. **同步**：在单位内效果 / 日志 / 回放事件都记完之后立刻执行，不推迟到下一个 5cs 处理点；
+ * 3. **一次致命只开一次**：只在 `checkOutcome` 为真的那一刻开；窗口结束后若仍有人阵亡，
+ *    就按现行规则真正终局，队列照旧清空。
+ */
+interface LethalWindowDeps {
+  readonly state: BattleState
+  readonly queue: EventQueue
+  readonly emit: (entry: ActionLog) => void
+  readonly ordinalRef: { value: number }
+  readonly logLevel: LogLevel
+  /** 每来源每战一次：键 = `<side>|passive:<卡实例id>#<能力id>` / `<side>|skill:<技能id>`。 */
+  readonly used: Set<string>
+}
+
+interface LethalCandidate {
+  readonly key: string
+  readonly side: PlayerId
+  readonly self: BoardCard | null
+  readonly selfStats?: Readonly<Record<string, number>>
+  readonly actor: string
+  readonly sourceKind: 'passive' | 'skill'
+  readonly priority: number
+  readonly loadOrder: number
+  readonly tieBreak: number
+  readonly actions: readonly ActionSpec[]
+  readonly condition: Condition | undefined
+}
+
+/** 濒死窗口的响应者：**与事件玩家同侧**的未销毁卡牌被动 + 已携带技能，且写了 `immediate: true`。 */
+function collectLethalCandidates(state: BattleState, side: PlayerId): LethalCandidate[] {
+  const player = state.players[side]
+  const candidates: LethalCandidate[] = []
+
+  for (const boardCard of player.board) {
+    if (boardCard.destroyed) continue
+    const abilities = boardCard.card.abilities ?? []
+    abilities.forEach((ability, index) => {
+      if (ability.kind !== 'passive') return
+      const trigger = ability.trigger
+      if (trigger === undefined || trigger.event !== 'on_player_lethal') return
+      if (trigger.immediate !== true) return
+      candidates.push({
+        key: `${String(side)}|passive:${boardCard.instanceId}#${String(ability.id)}`,
+        side,
+        self: boardCard,
+        actor: `${boardCard.instanceId}#${String(ability.id)}`,
+        sourceKind: 'passive',
+        priority: priorityOf(ability),
+        loadOrder: boardCard.loadOrder,
+        tieBreak: index,
+        actions: ability.actions,
+        condition: ability.condition,
+      })
+    })
+  }
+
+  player.skills.forEach((skill, index) => {
+    const trigger = skill.trigger
+    if (trigger === undefined || trigger.event !== 'on_player_lethal') return
+    if (trigger.immediate !== true) return
+    candidates.push({
+      key: `${String(side)}|skill:${skill.id}`,
+      side,
+      self: null,
+      selfStats: skill.stats,
+      actor: `技能:${skill.id}`,
+      sourceKind: 'skill',
+      priority: skill.priority ?? DEFAULT_PRIORITY,
+      loadOrder: SKILL_LOAD_ORDER_BASE + index,
+      tieBreak: index,
+      actions: skill.actions,
+      condition: skill.condition,
+    })
+  })
+
+  // 与 `comparePending` 同口径：priority 大者先，再 loadOrder 升序、tieBreak 升序。
+  return candidates.sort(
+    (left, right) =>
+      right.priority - left.priority ||
+      left.loadOrder - right.loadOrder ||
+      left.tieBreak - right.tieBreak ||
+      (left.key < right.key ? -1 : left.key > right.key ? 1 : 0),
+  )
+}
+
+/**
+ * 开一次濒死窗口。`sides` 是**将要**判定终局的方向（传 `[1, 2]` 即可）：只处理 hp ≤ 0 的玩家。
+ *
+ * @returns 是否至少有一个玩家被救回（`hp > 0`）
+ */
+function openLethalWindow(deps: LethalWindowDeps, sides: readonly PlayerId[]): boolean {
+  const { state, queue, emit, ordinalRef, logLevel, used } = deps
+  if (!state.finished) return false
+  const dying = sides.filter((side) => state.players[side].hp <= 0)
+  if (dying.length === 0) return false
+
+  // 濒死信号进事件流（回放可见）。普通触发器**不响应**它（`collectPassives` / `collectSkills` 直接跳过），
+  // 只有写了 `immediate: true` 的来源会走到下面这段。
+  for (const side of dying) {
+    const word = 'on_player_lethal'
+    queue.broadcast(
+      word,
+      { event_name: word, tick: state.triggerFrame, player: state.players[side] },
+      `engine:${word}:${String(side)}`,
+      `player:${String(side)}`,
+      state.timeCs,
+    )
+  }
+
+  let revived = false
+  for (const side of dying) {
+    const vars: EventVars = {
+      event_name: 'on_player_lethal',
+      tick: state.triggerFrame,
+      player: state.players[side],
+    }
+    for (const candidate of collectLethalCandidates(state, side)) {
+      if (used.has(candidate.key)) continue
+      const context = makeContext(state, candidate.side, candidate.self, vars, candidate.selfStats, logLevel)
+      if (!evaluateCondition(candidate.condition, context)) continue
+      // 每个来源执行前先摘掉"已终局"标记：上一次来源可能没救回来（hp 仍 ≤ 0），
+      // 而 `applyAll` 的内部循环在 `state.finished` 为真时会直接跳过全部动作。
+      state.finished = false
+      state.draw = false
+      state.winner = null
+      const before = state.players[side].hp
+      // 濒死窗口只放行治疗，且目标固定为事件玩家（校验层已拦下别的写法，这里再兜一次）。
+      const actions = candidate.actions.map((spec) => ({
+        spec: { ...spec, target: 'own_player' } as ActionSpec,
+        self: candidate.self,
+        side,
+        ...(candidate.selfStats === undefined ? {} : { selfStats: candidate.selfStats }),
+      }))
+      const pending: PendingAction = {
+        tick: state.triggerFrame,
+        actorSide: side,
+        actor: candidate.actor,
+        sourceKind: candidate.sourceKind,
+        priority: candidate.priority,
+        loadOrder: candidate.loadOrder,
+        tieBreak: candidate.tieBreak,
+        actions,
+      }
+      ordinalRef.value += 1
+      applyAll(state, queue, emit, pending, ordinalRef.value, vars, logLevel)
+      const after = state.players[side].hp
+      if (before <= 0 && after > 0) {
+        revived = true
+        used.add(candidate.key)
+        const word = 'on_player_revived'
+        queue.broadcast(
+          word,
+          { event_name: word, tick: state.triggerFrame, player: state.players[side], amount: after - before },
+          `lethal:${candidate.key}`,
+          `player:${String(side)}`,
+          state.timeCs,
+        )
+      } else if (after > 0) {
+        // 已经被前面的来源救回：这次只是补血，同样算"用过"（一次性道具不能留到下一场）。
+        used.add(candidate.key)
+      }
+    }
+  }
+
+  // 窗口结束仍有人阵亡 ⇒ 真正终局（`checkOutcome` 会重新设置 finished / winner）。
+  checkOutcome(state)
+  return revived
+}
+
+/**
+ * 结算持续效果跳伤/回血并**只记账**（不判定胜负）。
+ *
+ * AO.2（第 101 组）：同一 cs 到点的双方持续效果是**一个结算单位** —— 单位内所有效果先
+ * 改状态、写日志、广播回放事件，等整批记完再由主循环 `checkOutcome` 判一次。这样双方
+ * 同刻被 DOT 打死时，第二方的伤害日志与回放事件不会因为"先判胜就 break"而丢失。
+ */
+function appendDotLog(
   state: BattleState,
   queue: EventQueue,
   emit: (entry: ActionLog) => void,
   log: ActionLog,
-): boolean {
+): void {
   // 一次持续效果结算产生两类事件：
   //   ① **跳变时机词**（`on_burn_tick` / `on_poison_tick` / `on_regen_tick`）—— 本次**到点的每个种类**各广播一次，
   //      参数 = `player` + `stacks`（该种类本次**结算前**的派生态读数）+ `damage`（灼烧 / 剧毒）或 `heal`（再生）
@@ -733,11 +985,6 @@ function advanceDotsAndCheck(
     }
   }
   emit(log)
-  if (checkOutcome(state)) {
-    queue.clear()
-    return true
-  }
-  return false
 }
 
 /**
@@ -797,20 +1044,39 @@ function applyAll(
    * （`amount` 是 `{ ref: ... }`，依赖结算时的实时状态），故由调用方传入收集器。
    */
   damageSink?: number[],
-): void {
+  /**
+   * 可选：结算单位末尾的濒死窗口回调（第 102 组）。只在本次结算判出终局时调用；
+   * 普通动作传入此回调。窗口内的治疗交给窗口统一判胜，因此省略回调。
+   */
+  onLethal?: () => void,
+): boolean {
   const effects: ActionEffect[] = []
+  const activeCard = pending.activeCard
+  const payment = pending.ammoPayment
+  const payNow = payment !== undefined && !payment.paid
+  if (payNow) {
+    // 主动条件已通过。结算前重新核对余额，整次行动由首个成功释放的轮次一次性付费。
+    if (activeCard === undefined || (activeCard.ammo ?? 0) < payment.cost) return false
+    activeCard.ammo = (activeCard.ammo ?? 0) - payment.cost
+    payment.paid = true
+  }
+  if (activeCard !== undefined) activeCard.actionCount += 1
+  // 主动行动：把快照变成"本次行动"的暴击状态（结算期按目标懒掷骰，整组效果共享同一结果）。
+  // 被动 / 技能没有快照 ⇒ `crit === undefined` ⇒ 永不暴击、也不消耗随机数。
+  const crit: CritResolve | undefined =
+    pending.crit !== undefined
+      ? { snapshot: pending.crit, outcomes: new Map(), hit: new Set() }
+      : undefined
   for (const entry of pending.actions) {
     if (state.finished) break
     // 这里的 `vars` 是**触发本动作的事件**的参数快照（主动行动取 `after_action` 的，
     // 被动 / 技能取各自时机词的）。同一批动作共享同一份快照 —— 快照只在入队时采集，结算期间不变。
-    const context = makeContext(state, entry.side, entry.self, vars, entry.selfStats, logLevel)
+    const context = makeContext(state, entry.side, entry.self, vars, entry.selfStats, logLevel, crit)
     for (const effect of applyAction(state, entry.spec, context)) {
       effects.push(effect)
     }
-    if (checkOutcome(state)) {
-      queue.clear()
-      break
-    }
+    // 普通动作在首条致死效果后截断。窗口内治疗要等全部候选处理完才判胜。
+    if (onLethal !== undefined && checkOutcome(state)) break
   }
 
   const log: ActionLog = {
@@ -821,12 +1087,14 @@ function applyAll(
     sourceKind: pending.sourceKind,
     ordinal,
     effects,
+    // 结构化耗弹记录：只有**本次结算负责扣费**的那一条日志带（RW 2026-12-05）
+    ...(payNow && payment !== undefined ? { ammoSpent: payment.cost } : {}),
   }
 
   // 本动作的**来源**：`active:<卡实例id>` / `passive:<卡实例id>#<能力id>` / `skill:<技能id>`。
   // 事件参数里的 `source`（来源卡）只有卡牌动作才有：技能动作的 `self` 为 null ⇒ 不给该参数。
   const sourceKey = `${pending.sourceKind}:${pending.actor}`
-  let sourceCard: BoardCard | undefined
+  let sourceCard = activeCard
   for (const entry of pending.actions) {
     if (entry.self !== null) {
       sourceCard = entry.self
@@ -860,6 +1128,7 @@ function applyAll(
   }
   for (const effect of playerDamages) {
     damageSink?.push(effect.amount)
+    const critical = effect.critical === true
     const damageVars: MutableEventVars = {
       event_name: 'on_player_damaged',
       tick: pending.tick,
@@ -868,7 +1137,11 @@ function applyAll(
       shield_absorbed: effect.absorbed,
       damage_type: dotDamageType(effect.dots),
       source_side: pending.actorSide,
+      // `critical`：暴击 1、其它（含持续效果结算）为 0；`declared_amount` 对**直接伤害**总是给出
+      // （未暴击时等于暴击前声明量；持续效果没有"声明量"，缺省不提供，条件里读它会被校验层拦下）。
+      critical: critical ? 1 : 0,
     }
+    if (effect.dots === undefined) damageVars['declared_amount'] = effect.declaredAmount ?? effect.amount
     if (sourceCard !== undefined) damageVars['source'] = sourceCard
     queue.broadcast(
       'on_player_damaged',
@@ -878,6 +1151,22 @@ function applyAll(
       state.timeCs,
     )
     // 护盾池被**这一次伤害**从 >0 打空 ⇒ 广播击穿，`overflow` = 溢出到血量的那部分伤害。
+  }
+  // 暴击是**独立时机词**（AM.7 = B）：每个**真正吃到倍率**的目标一条（不看伤害跳数，
+  // 也不看是伤害 / 治疗 / 护盾 / 毒火层数）。参数只给目标与来源：数值量由
+  // `on_player_damaged` / `on_player_healed` / `on_shield_gained` 等各自广播（RW 定稿）。
+  // 与其它事件同一去重口径：同帧、同来源、同目标只结算一次。
+  if (crit !== undefined) {
+    for (const side of [...crit.hit].sort((left, right) => left - right)) {
+      const critVars: MutableEventVars = {
+        event_name: 'on_critical',
+        tick: pending.tick,
+        player: state.players[side],
+        source_side: pending.actorSide,
+      }
+      if (sourceCard !== undefined) critVars['source'] = sourceCard
+      queue.broadcast('on_critical', critVars, sourceKey, `player:${String(side)}`, state.timeCs)
+    }
   }
   // 击穿判定（《审阅.md》§AC = A）：与持续效果一侧**统一口径** ——
   // 只要"这一次伤害吸收了 >0 的盾、并把盾池打到 0"就算一次击穿；
@@ -913,6 +1202,7 @@ function applyAll(
       amount: effect.amount,
       cleansed_burn: effect.cleansedBurn ?? 0,
       cleansed_poison: effect.cleansedPoison ?? 0,
+      critical: effect.critical === true ? 1 : 0,
       source_side: pending.actorSide,
     }
     if (sourceCard !== undefined) healVars['source'] = sourceCard
@@ -933,6 +1223,7 @@ function applyAll(
       tick: pending.tick,
       player: state.players[effect.targetSide],
       amount: effect.amount,
+      critical: effect.critical === true ? 1 : 0,
       source_side: pending.actorSide,
     }
     if (sourceCard !== undefined) shieldVars['source'] = sourceCard
@@ -961,7 +1252,9 @@ function applyAll(
             ? statusEventWord(effect.status)
             : effect.kind === 'charge'
               ? 'on_card_charged'
-              : undefined
+              : effect.kind === 'stat' && effect.amount !== 0
+                ? 'on_card_stat_changed'
+                : undefined
     if (word === undefined) continue
     const cardVars: MutableEventVars = {
       event_name: word,
@@ -971,13 +1264,32 @@ function applyAll(
     }
     if (sourceCard !== undefined) cardVars['source'] = sourceCard
     if (effect.kind === 'destroy' || effect.kind === 'repair') cardVars['slot_index'] = card.slot - 1
-    if (effect.kind === 'status') cardVars['duration'] = effect.durationSeconds ?? 0
+    if (effect.kind === 'status') {
+      cardVars['duration'] = effect.durationSeconds ?? 0
+      cardVars['remaining_before'] = effect.remainingBeforeSeconds ?? 0
+      cardVars['remaining_after'] = effect.remainingAfterSeconds ?? 0
+    }
     if (effect.kind === 'charge') cardVars['amount'] = effect.amount
-    queue.broadcast(word, cardVars, sourceKey, `card:${card.instanceId}`, state.timeCs)
+    if (word === 'on_card_stat_changed') {
+      // 带**符号**的增量：被加攻 = 正数、被减攻 = 负数；`amount = 0` 不广播（前面已过滤）
+      cardVars['stat'] = effect.stat ?? ''
+      cardVars['amount'] = effect.amount
+    }
+    // AQ.3：属性变化按**属性**拆成独立来源 —— 同一处理点改两个属性时实例键与来源键都不同，
+    // 后一条不再覆盖前一条；每个属性各占一次释放配额（RW：同一个卡牌的两个修改参数视为两个来源）。
+    const instanceSourceKey =
+      word === 'on_card_stat_changed' ? `${sourceKey}#${effect.stat ?? ''}` : sourceKey
+    queue.broadcast(word, cardVars, instanceSourceKey, `card:${card.instanceId}`, state.timeCs)
   }
 
   emit(log)
-  if (checkOutcome(state)) queue.clear()
+  if (onLethal !== undefined && checkOutcome(state)) {
+    // 濒死窗口先跑：只有窗口之后**仍然**无人存活才是真终局（AG-1 = A，RW 2026-12-05）。
+    // 真终局也不在这里清队——排在本轮之后的触发器按规则仍要按序释放，
+    // 队列由 `runBattle` 在循环真正结束时统一清空。
+    onLethal()
+  }
+  return true
 }
 
 /**
@@ -1003,6 +1315,8 @@ function drainEffects(
     ordinalRef: { value: number }
     emit: (entry: ActionLog) => void
     logLevel?: LogLevel
+    /** 结算单位末尾的濒死窗口（第 102 组），透传给 `applyAll`。 */
+    onLethal: () => void
   },
 ): void {
   const logLevel = ctx.logLevel ?? DEFAULT_LOG_LEVEL
@@ -1014,7 +1328,9 @@ function drainEffects(
       collectSkills(state, queue, instance)
     }
     if (state.finished) {
-      queue.clear()
+      // 真终局（濒死窗口也判过、无人存活）⇒ 停止释放；队列内容由 `runBattle` 统一清理。
+      // 这里**不清队**：同轮已入队但尚未释放的触发器不因终局而在中途被丢弃
+      // （记录由 `queue.takeRecords()` 保留，见收尾补帧）。
       return
     }
 
@@ -1032,7 +1348,7 @@ function drainEffects(
     // 结算期状态已变，故这里重新构建；参数快照本身是只读的，不随结算改变）
     const isActive = next.pending.sourceKind === 'active'
     const damageSink: number[] = []
-    applyAll(
+    const settled = applyAll(
       state,
       queue,
       ctx.emit,
@@ -1041,7 +1357,21 @@ function drainEffects(
       next.context.vars,
       logLevel,
       isActive ? damageSink : undefined,
+      ctx.onLethal,
     )
+    if (!settled) {
+      // 排队后余额不足（被同窗口其它动作花掉）：这次行动**不算发生** ——
+      // 不广播 `after_action`、行动条复位到满条、序号不推进（取消的行动从不占序号），并只丢弃
+      // **这一次行动**的其余 multicast 条目；同卡其它已记账行动各自排队、等轮到它们时再判。
+      // 用 `continue` 而不是 `break`：同一处理点里其它卡的行动不因此被推迟到下一窗口。
+      const actor = next.pending.activeCard
+      if (actor !== undefined) {
+        const period = actionPeriodCs(actor, state)
+        if (Number.isFinite(period)) actor.gaugeCs = period
+      }
+      if (next.pending.ammoPayment !== undefined) queue.discardAction(next.pending.ammoPayment)
+      continue
+    }
     // 主动行动结算完 ⇒ 无广播 `after_action`（"这张卡用过了"；卡上没有 kind: active 也照发）
     if (isActive && !state.finished) {
       const damageDealt = damageSink.reduce((sum, amount) => sum + amount, 0)
@@ -1069,16 +1399,20 @@ function drainEffects(
  *
  * @returns 本全局帧发生的持续效果跳伤/回血观测（供日志；通常为空）
  */
-function stepOneGlobalFrame(state: BattleState): { side: PlayerId; effect: ActionEffect }[] {
+function stepOneGlobalFrame(state: BattleState): {
+  occurred: { side: PlayerId; effect: ActionEffect }[]
+  expired: { side: PlayerId; boardCard: BoardCard; kind: CardStatusKind }[]
+} {
   const occurred: { side: PlayerId; effect: ActionEffect }[] = []
+  const expired: { side: PlayerId; boardCard: BoardCard; kind: CardStatusKind }[] = []
   for (const side of [1, 2] as const) {
     const player = state.players[side]
     for (const effect of advanceDots(state, player)) occurred.push({ side, effect })
     advanceCardStatuses(player)
-    pruneCardStatuses(player)
-    advanceActionBar(player)
+    for (const entry of pruneCardStatuses(player, state)) expired.push({ side, ...entry })
+    advanceActionBar(player, state)
   }
-  return occurred
+  return { occurred, expired }
 }
 
 /**
@@ -1090,7 +1424,7 @@ function stepOneGlobalFrame(state: BattleState): { side: PlayerId; effect: Actio
  * 循环（全局帧 timeCs += 1cs，直到 timeCs >= MAX_TIME_CS = 18000）：
  *   0a 持续效果周期 + 状态计时与到期 + 行动条推进（各推进 1cs，均按整数 cs）
  *   0b 因果点胜负判定（持续效果跳伤后立刻判）
- *   1. **记账**：本 cs 达满的卡按 loadOrder 依次「条归零 + actionCount+1 + 广播内部事件
+ *   1. **记账**：本 cs 达满的卡按 loadOrder 依次「条归零 + 广播内部事件
  *      `active_action` + 把效果压进待释放队列」—— **效果不在这里结算**；
  *      同一张卡同一 cs 至多记账一次
  *   2. 若这一 cs 落在**效果处理点**（`timeCs % EFFECT_TICK_CS === 0`）：`drainEffects`
@@ -1102,7 +1436,14 @@ function stepOneGlobalFrame(state: BattleState): { side: PlayerId; effect: Actio
  * ```
  */
 export function runBattle(options: BattleOptions): BattleResult {
+  // 入口几何校验（AK.8 = A）：非法摆盘不进入对局，直接抛 Error
+  assertValidBattleInput(options)
   const state = createBattleState(options)
+  // 限流窗口（AN.3 = A）：引擎配置项，缺省 20cs；必须是 5cs 效果处理点的整数倍，否则窗口边界与处理点对不齐
+  const windowCs = options.releaseWindowCs ?? TRIGGER_FRAME_CS
+  if (!Number.isInteger(windowCs) || windowCs < EFFECT_TICK_CS || windowCs % EFFECT_TICK_CS !== 0) {
+    throw new Error(`releaseWindowCs 必须是 ${EFFECT_TICK_CS} 的正整数倍：${windowCs}`)
+  }
   const log: ActionLog[] = []
   const lines: string[] = []
   const includeText = options.includeText ?? true
@@ -1164,15 +1505,20 @@ export function runBattle(options: BattleOptions): BattleResult {
    */
   const recordedThisCs = new Set<string>()
 
+  // 濒死窗口（第 102 组）：`used` 记录每来源每战一次的消耗；闭包供各结算点同步开窗。
+  const lethalUsed = new Set<string>()
+  const onLethal = (): void => {
+    openLethalWindow({ state, queue, emit, ordinalRef, logLevel, used: lethalUsed }, [1, 2] as const)
+  }
   // 开局：`battle_start` 的收集 / 释放发生在 **cs 0**（它是效果处理点：0 % EFFECT_TICK_CS === 0）
-  drainEffects(state, queue, { ordinalRef, emit, logLevel })
+  drainEffects(state, queue, { ordinalRef, emit, logLevel, onLethal })
   // 开局帧（triggerFrame = 0）也要有一份快照：回放的画面从"双方满血、无状态"开始
   capture()
 
   while (!state.finished && state.timeCs < MAX_TIME_CS) {
     // —— 三个节拍各自判定（都在**推进之前**，这样落在这一 cs 上的量记到同一帧号下）：
     //    窗口边界 = 触发帧边界（20cs，`triggerFrame += 1`）；处理点 = 5cs（`EFFECT_TICK_CS`）
-    const isWindowBoundary = (state.timeCs + GLOBAL_FRAME_CS) % TRIGGER_FRAME_CS === 0
+    const isWindowBoundary = (state.timeCs + GLOBAL_FRAME_CS) % windowCs === 0
     const isProcessingPoint = (state.timeCs + GLOBAL_FRAME_CS) % EFFECT_TICK_CS === 0
     if (isWindowBoundary) {
       state.triggerFrame += 1
@@ -1185,15 +1531,45 @@ export function runBattle(options: BattleOptions): BattleResult {
     // —— 窗口边界重建光环派生态
     // 位置刻意选在"推进之前"：落在边界那一 cs 上的持续效果跳伤要按**新快照**算
     // （光环"来源离场下一帧消失"也由此成立）。见 engine/aura.ts。
-    if (isWindowBoundary) refreshAuras(state, emitMessage)
+    // 光环可能改 `cdp` / `cdFlat` ⇒ 周期变化，行动条按"周期变化时保比例"一起缩放。
+    if (isWindowBoundary) {
+      const periodsBefore = new Map<string, number>()
+      for (const side of [1, 2] as const) {
+        for (const boardCard of state.players[side].board) {
+          periodsBefore.set(boardCard.instanceId, actionPeriodCs(boardCard, state))
+        }
+      }
+      refreshAuras(state, emitMessage)
+      for (const side of [1, 2] as const) {
+        for (const boardCard of state.players[side].board) {
+          const before = periodsBefore.get(boardCard.instanceId)
+          if (before !== undefined) syncActionBarPeriod(boardCard, before, state)
+        }
+      }
+    }
 
     // —— 0a / 0b：推进一个全局帧并做因果点胜负判定
     state.timeCs += GLOBAL_FRAME_CS
 
-    for (const { side, effect } of stepOneGlobalFrame(state)) {
-      if (state.finished) break
+    const stepped = stepOneGlobalFrame(state)
+    for (const { boardCard, kind } of stepped.expired) {
+      // 自然到期（AP.2）：只带 `card`；来源是引擎本身，不广播 `source` / `source_side`
+      const word =
+        kind === 'haste' ? 'on_card_haste_expired' : kind === 'slow' ? 'on_card_slow_expired' : 'on_card_thawed'
+      queue.broadcast(
+        word,
+        { event_name: word, tick: state.triggerFrame, card: boardCard },
+        `engine:${word}`,
+        `card:${boardCard.instanceId}`,
+        state.timeCs,
+      )
+    }
+    // 同一 cs 到点的双方持续效果 = 一个结算单位（AO.2）：全部先记账，批末判一次胜。
+    // 单位内不判胜 ⇒ 双方同刻被 DOT 打死时两边的日志与事件都齐全；致死唤醒的触发器
+    // 仍留在队列里，由下面的 `queue.clear()` 一并丢弃（判胜后不再跑任何后续动作）。
+    for (const { side, effect } of stepped.occurred) {
       ordinalRef.value += 1
-      const stopped = advanceDotsAndCheck(state, queue, emit, {
+      appendDotLog(state, queue, emit, {
         cs: state.timeCs,
         tick: state.triggerFrame,
         actorSide: side,
@@ -1202,7 +1578,11 @@ export function runBattle(options: BattleOptions): BattleResult {
         ordinal: ordinalRef.value,
         effects: [effect],
       })
-      if (stopped) break
+    }
+    if (checkOutcome(state)) {
+      // 终局确认前开一次濒死窗口；没人被救回才真正结束（队列统一在循环末尾清）。
+      onLethal()
+      if (checkOutcome(state)) break
     }
     if (state.finished) break
 
@@ -1213,7 +1593,7 @@ export function runBattle(options: BattleOptions): BattleResult {
 
     // 2. **效果处理点**（5cs）：唤醒 → 释放（每触发器每 20cs 一条，多的顺延）→ 按 `comparePending` 结算。
     //    同一 cs 记账的行动也在**本点**结算（《待办》§七 第 11 条"当点结算"）。
-    if (isProcessingPoint && queue.isDirty()) drainEffects(state, queue, { ordinalRef, emit, logLevel })
+    if (isProcessingPoint && queue.isDirty()) drainEffects(state, queue, { ordinalRef, emit, logLevel, onLethal })
     if (state.finished) break
 
     // 3. **限流窗口边界**（20cs）：清配额 + 判胜负 + 采一帧快照。
@@ -1226,13 +1606,21 @@ export function runBattle(options: BattleOptions): BattleResult {
   }
 
   // —— 超时兜底
+  // `timedOut` 单独记：`draw` 同时被"双杀"复用（AO.2），不能再用 `state.draw` 反推超时，
+  // 否则双杀会被错标成 `victory: 'timeout'`。
+  let timedOut = false
   if (!state.finished && state.timeCs >= MAX_TIME_CS) {
     state.finished = true
     state.draw = true
     state.winner = 1
+    timedOut = true
   }
 
   // —— 收尾快照（只补一帧，且只在必要时）
+  // 真终局：此刻才清空队列（濒死窗口已判过、不再有复活）。
+  // 注意 `clear()` 只清待释放条目、不清已产生的 `records`，收尾补帧仍能取到本窗口事件。
+  if (state.finished) queue.clear()
+
   // 胜负可能在**触发帧中途**由因果点判定（主循环里 `if (state.finished) break` 直接跳出），
   // 那条路径**到不了**帧末的 `capture()` ⇒ 上一条快照的 `finished` 还是 false。
   // 这里补一帧"判定结果帧"：`triggerFrame` 与上一帧相同（帧没走完）、`timeCs` 可能更大、
@@ -1245,7 +1633,8 @@ export function runBattle(options: BattleOptions): BattleResult {
     if (last === undefined || !last.finished) frames.push(snapshotFrame(state, queue.takeRecords()))
   }
 
-  const victory: BattleResult['victory'] = state.draw ? 'timeout' : state.winner === null ? 'none' : 'hp'
+  // AO.2：单杀 / 双杀都归 `hp`；只有"到 18000cs 且本刻结算后仍无致死"才是 `timeout`。
+  const victory: BattleResult['victory'] = timedOut ? 'timeout' : state.winner === null ? 'none' : 'hp'
   return { state, lines, log, victory, frames }
 }
 
@@ -1335,12 +1724,13 @@ function snapshotCard(state: BattleState, boardCard: BoardCard): FrameCard {
     .map((status) => ({ kind: status.kind, remainingCs: status.remainingCs }))
     .sort((left, right) => (left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0))
 
-  const periodCs = actionPeriodCs(boardCard)
+  const periodCs = actionPeriodCs(boardCard, state)
   return {
     instanceId: boardCard.instanceId,
     owner: boardCard.owner,
     slot: boardCard.slot,
     gaugeCs: boardCard.gaugeCs,
+    ...(boardCard.ammo === undefined ? {} : { ammo: boardCard.ammo }),
     periodCs: Number.isFinite(periodCs) ? periodCs : null,
     actionCount: boardCard.actionCount,
     destroyed: boardCard.destroyed,
@@ -1385,6 +1775,10 @@ function snapshotCard(state: BattleState, boardCard: BoardCard): FrameCard {
  * 但每个触发器**每限流窗口（20cs）只释放一条**，多出来的顺延。
  * 数组顺序不影响结算顺序：本轮收集到的触发器全部并入同一个优先队列，由 `comparePending` 统一排序。
  *
+ * `on_critical`：卡牌主动行动里某个目标**吃到暴击倍率**时广播（每个目标一条；只给 `player`，
+ *   不带数值 —— 数值由同帧的 `on_player_damaged` / `on_player_healed` / `on_shield_gained` 各自
+ *   带 `critical`）。被动 / 技能与持续效果周期跳伤**永不出现**。
+ *
  * **尚无广播点的时机词**（写在卡面上不会触发）：`before_action`、`battle_end`。
  */
 const EVENT_WORDS = [
@@ -1405,22 +1799,58 @@ const EVENT_WORDS = [
   'on_burn_tick',
   'on_poison_tick',
   'on_regen_tick',
+  'on_critical',
+  'on_card_stat_changed',
+  'on_card_haste_expired',
+  'on_card_slow_expired',
+  'on_card_thawed',
+  'on_player_lethal',
+  'on_player_revived',
 ] as const
 
 /**
- * 收集**卡牌被动**并入队：`trigger.event` 精确匹配 + `condition` 为真；
- * 卡牌被 destroy 后被动停用。
- *
- * 本函数**按事件词调用**：主循环对每个命中事件调用一次，`event` 是本次要匹配的时机词。
- * 因为匹配是精确的（`ability.trigger?.event !== event` 直接 return），
- * 一帧内多次调用不会让同一条被动重复入队。
+ * `trigger.stat` 筛选（`on_card_stat_changed` 专用，AP.3）：属性名命中才唤醒；不写 = 不筛。
  */
+function triggerStatMatches(trigger: TriggerSpec, vars: EventVars): boolean {
+  if (trigger.stat === undefined) return true
+  const value = vars['stat']
+  if (typeof value !== 'string') return false
+  const wanted = typeof trigger.stat === 'string' ? [trigger.stat] : trigger.stat
+  return wanted.includes(value)
+}
+
+/**
+ * `trigger.target` 筛选（AP.3）：用**事件目标卡**去匹配选择器；不写 = 不筛。
+ *
+ * 校验层已保证这里只会是确定性的卡牌选择器（不洗牌 / 不排序 / 不 limit），
+ * 故求值不耗 rng；事件没有卡牌目标时直接不命中。
+ */
+function triggerTargetMatches(
+  state: BattleState,
+  side: PlayerId,
+  self: BoardCard | null,
+  trigger: TriggerSpec,
+  vars: EventVars,
+  logLevel: LogLevel = DEFAULT_LOG_LEVEL,
+): boolean {
+  if (trigger.target === undefined) return true
+  const eventCard = vars['card']
+  if (typeof eventCard !== 'object' || eventCard === null || !('instanceId' in eventCard)) return false
+  const targetId = (eventCard as BoardCard).instanceId
+  const context = makeContext(state, side, self, vars, undefined, logLevel)
+  const selection = selectTargets(trigger.target, context)
+  return selection.cards.some((card) => card.instanceId === targetId)
+}
+
+
 function collectPassives(
   state: BattleState,
   queue: EventQueue,
   instance: EventInstance,
 ): void {
   // 本**实例**的参数快照（同实例多次广播取最后一次）——唤醒时随触发器一起记住
+  // 濒死窗口（第 102 组）由 `openLethalWindow` 直接同步执行，普通触发器不响应它。
+  if (instance.event === 'on_player_lethal') return
   const { event, vars } = instance
   for (const side of [1, 2] as const) {
     const player = state.players[side]
@@ -1430,7 +1860,10 @@ function collectPassives(
       const abilities = boardCard.card.abilities ?? []
       abilities.forEach((ability, index) => {
         if (ability.kind !== 'passive') return
-        if (ability.trigger?.event !== event) return
+        const trigger = ability.trigger
+        if (trigger === undefined || trigger.event !== event) return
+        if (!triggerStatMatches(trigger, vars)) return
+        if (!triggerTargetMatches(state, side, boardCard, trigger, vars)) return
         // 唤醒 = 往该触发器的待释放队列压一条（条件与数值都留到释放那一刻再算）
         queue.pushRelease(`${String(side)}|${boardCard.instanceId}#${String(ability.id)}`, {
           actor: `${boardCard.instanceId}#${String(ability.id)}`,
@@ -1488,6 +1921,9 @@ function collectSkills(
   queue: EventQueue,
   instance: EventInstance,
 ): void {
+  // 濒死信号只由 `openLethalWindow` 的同侧候选响应；普通技能不得再排进队列，
+  // 否则复活后会在下一个处理点重复执行一次（第 102 组补验 AQ-102.1）。
+  if (instance.event === 'on_player_lethal') return
   for (const side of [1, 2] as const) {
     const player = state.players[side]
 
@@ -1496,6 +1932,8 @@ function collectSkills(
       // 这类技能由 `reportInertSkills` 在开局播报一条 NOTE，收集阶段静默跳过。
       if (skill.trigger === undefined) return
       if (skill.trigger.event !== instance.event) return
+      if (!triggerStatMatches(skill.trigger, instance.vars)) return
+      if (!triggerTargetMatches(state, side, null, skill.trigger, instance.vars)) return
       // 唤醒 = 往该技能的待释放队列压一条（条件与数值都留到释放那一刻再算）
       queue.pushRelease(`${String(side)}|技能:${skill.id}`, {
         actor: `技能:${skill.id}`,
@@ -1515,11 +1953,11 @@ function collectSkills(
 }
 
 /**
- * 主动行动的**效果来源**：只取 `kind: active` 的条目（实现见 `activeSpecsFor` / `recordAction`）。
+ * 主动轮次的效果取自入选的 `kind: active` 条目和入队时的附魔动作（见 `activePlanFor`）。
  *
  * 卡的主动 / 被动属性**只由 `cooldown` 决定**，与有没有写 `kind: active` 无关：
  * - `cooldown !== -1` = 主动卡。行动条充满就是"使用该卡"：即使一条 `kind: active` 都没写
- *   （或被 `everyN` 全部过滤掉），这次行动也照常记账、照常广播 `after_action`，
+ *   （或被 `everyN` 全部过滤掉），该轮照常结算，推进 `actionCount` 并广播 `after_action`，
  *   只是不产生任何效果——`actions` 为空是合法状态，不是错误。
  * - `cooldown: -1` = 纯被动卡。卡面上**写了 `kind: active` 也完全无效**，且不受充能影响：
  *   唯一闸门是 `actionPeriodCs` 对它返回 `Infinity`，主循环据此跳过（既不充能也不满条），

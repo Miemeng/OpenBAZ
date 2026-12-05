@@ -118,6 +118,12 @@ describe('cardDtoSchema（结构层）', () => {
     expect(issues[0]?.file).toBe('c1.yml')
   })
 
+  it('`stackLimit` 已随 AL.1 撤除：动作里写它 ⇒ 结构层报未知字段', () => {
+    const text = CARD_YAML.replace('amount: self.atk', 'amount: self.atk\n        stackLimit: 5')
+    const issues = checkDto(cardDtoSchema, parseYamlDocument(text, 'c1.yml').value, contextOf(text, 'c1.yml'))
+    expect(issues.some((issue) => issue.message.includes('stackLimit'))).toBe(true)
+  })
+
   it('id 形状：允许驼峰与蛇形，但禁数字开头 / 连字符', () => {
     const bad = CARD_YAML.replace('id: c1', 'id: C-1')
     const badIssues = checkDto(cardDtoSchema, parseYamlDocument(bad, 'c1.yml').value, contextOf(bad, 'c1.yml'))
@@ -162,11 +168,14 @@ describe('validateCard（语义层）', () => {
     expect(errorsOf(issues)).toEqual([])
   })
 
-  it('主动能力不得写 trigger / priority', () => {
+  it('主动能力不得写 trigger，但可以写 priority（AN.2）', () => {
     const text = CARD_YAML.replace('    kind: active\n', '    kind: active\n    trigger: { event: battle_start }\n')
     const { dto, ctx } = parseCard(text)
     const issues = validateCard(dto, ctx, { fileName: 'c1' })
     expect(issues.some((issue) => issue.path?.includes('trigger'))).toBe(true)
+
+    const withPriority = parseCard(CARD_YAML.replace('    kind: active\n', '    kind: active\n    priority: 7\n'))
+    expect(errorsOf(validateCard(withPriority.dto, withPriority.ctx, { fileName: 'c1' }))).toEqual([])
   })
 
   it('光环：命中玩家时只接受 burn / poison / regen 的 apply，且一律禁 mul', () => {
@@ -1227,12 +1236,13 @@ describe('校验码细分（码级断言）', () => {
     expect(codesOfCard(yaml)).toContain('card.stats.unknown_key')
   })
 
-  it('active 能力写 condition ⇒ card.ability.active_has_condition', () => {
+  it('active 能力写 condition ⇒ 合法（AN.5 = D）', () => {
     const yaml = CARD_YAML.replace(
       '    kind: active\n',
       '    kind: active\n    condition: { cmp: gt, left: { ref: self.atk }, right: 0 }\n',
     )
-    expect(codesOfCard(yaml)).toContain('card.ability.active_has_condition')
+    // 主动条件在**释放那一 cs** 判定（整组取「且」），校验层不再拒绝
+    expect(codesOfCard(yaml)).not.toContain('card.ability.active_has_condition')
   })
 
   it('同卡附魔 id 重复 ⇒ card.enchant.duplicate', () => {

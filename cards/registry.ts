@@ -3,9 +3,8 @@
  *
  * 职责边界（**只管注册 / 查询**）：
  *  - 不碰文件、不做 IO、不做校验（进来的定义都已在 `cards/schema.ts` 校验通过）；
- *  - 按 `id → version → def` 两层记账：`get(id)` 缺省取最新版本，`get(id, version)` 取精确版本
- *    （进行中战斗与日志追溯用）；
- *  - **版本隔离**：重载只是把新定义放进表里，已开始的对局持有自己那份引用，不受影响。
+ *  - 按 `id → version → def` 记账，供宿主显式注册和查询。`get(id)` 取当前注册表中版本号最高的定义，`get(id, version)` 取指定版本；
+ *  - 成功重载由 `replaceAll` 全量替换快照。调用方已经持有的定义引用保持原样。
  *
  * 加载形态：一次性加载 + 宿主显式触发重载。`loadPacks()`
  * （`cards/loader.ts`）→ 校验通过的定义 → `replaceAll(packs)`。**重载的唯一入口是
@@ -92,7 +91,6 @@ function renderAction(action: ActionSpec): string {
   if (action.amount !== undefined) parts.push(`数额=${renderExpr(action.amount)}`)
   if (action.seconds !== undefined) parts.push(`时长=${renderExpr(action.seconds)}秒`)
   if (action.duration !== undefined) parts.push(`持续=${renderExpr(action.duration)}秒`)
-  if (action.stackLimit !== undefined) parts.push(`层数上限=${action.stackLimit}`)
   return parts.join('，')
 }
 
@@ -237,7 +235,7 @@ export class CardRegistry {
 
   // ——— 查询 —
 
-  /** 卡牌：`version` 缺省取最新版本；未命中返回 `undefined`（不抛错）。 */
+  /** 卡牌：缺省取当前注册表中版本号最高的定义；给定版本则精确查询。未命中返回 `undefined`。 */
   get(id: string, version?: number): CardDef | undefined {
     const versions = this.cards.get(id)
     if (versions === undefined) return undefined

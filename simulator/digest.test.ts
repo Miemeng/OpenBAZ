@@ -147,7 +147,6 @@ describe('battleDigest（固定字段投影）', () => {
           skillsA: [INERT_SKILL],
           locale: {
             'skill.no_trigger_no_aura': 'skill {skill} has no trigger and no aura',
-            'stack_limit.truncated': '{stat} capped at {limit}',
           },
         }),
       ),

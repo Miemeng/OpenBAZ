@@ -47,6 +47,7 @@ export const EVENT_LOOK: Readonly<Record<string, string>> = {
   on_card_charged: '充能',
   on_card_destroyed: '失效',
   on_card_repaired: '修复',
+  on_critical: '暴击',
 }
 
 /** 持续效果 → 角标文字 + 颜色 */
@@ -79,6 +80,9 @@ export interface StatRowLook {
  */
 export const STAT_ROW: readonly StatRowLook[] = [
   { stat: 'atk', label: '攻', color: '#c92a2a' },
+  // 暴击（§AM）：概率是百分数、倍率是无量纲系数；都按"卡面声明了才显示"的同一口径进数值行
+  { stat: 'critChance', label: '暴率', color: '#f06595' },
+  { stat: 'critMultiplier', label: '暴伤', color: '#f06595' },
   { stat: 'shield', label: '盾', color: '#ffd43b' },
   { stat: 'heal', label: '疗', color: '#69db7c' },
   { stat: 'burn', label: '灼', color: '#e8590c' },

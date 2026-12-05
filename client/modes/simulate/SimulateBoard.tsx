@@ -237,8 +237,10 @@ export function SimulateBoard({ draft, onChange, packs, registry, hasRun, onStar
   function importDeck(deck: DeckText, key: SideKey): void {
     const parsed = draftFromDeckText(deck.text, deck.path, registry)
     setImportIssues(parsed.errors)
+    // §AL.4 = A：阵容引用了未启用的内容包（卡牌 / 技能 / 角色缺失）时，只提示、不加载
+    const fatal = parsed.errors.some((issue) => (issue.severity ?? 'error') === 'error')
     const imported = parsed.side
-    if (imported === undefined) return
+    if (imported === undefined || fatal) return
     onChange((current) => withSide(current, key, imported))
   }
 
@@ -424,11 +426,7 @@ export function SimulateBoard({ draft, onChange, packs, registry, hasRun, onStar
 
       {/* `data-held` 只给样式用：手持一张卡时格子换成"可放下"的光标（F4 交互一致性） */}
       <div className="board-area" data-held={held !== null ? 'true' : 'false'}>
-        <div className="import-row">
-          <span className="facet-label">{t('board.deckFiles')}</span>
-          <span className="hint">{t('board.deckFilesHint')}</span>
-          {deckError !== null && <span className="issue-error">{t('board.deckListError', { detail: deckError })}</span>}
-        </div>
+        {deckError !== null && <span className="issue-error">{t('board.deckListError', { detail: deckError })}</span>}
 
         {importIssues.length > 0 && (
           <ul className="issues">

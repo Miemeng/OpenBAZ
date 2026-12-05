@@ -11,7 +11,6 @@ import type { ResolvedDeck } from '../../../cards/deck.ts'
 import type { CardRegistry } from '../../../cards/registry.ts'
 import type { LoadedPack } from '../../../cards/types.ts'
 import { formatAction } from '../../../engine/log.ts'
-import { MAX_TIME_SECONDS } from '../../../engine/state.ts'
 import { runBattle } from '../../../engine/tick.ts'
 import type { BattleOptions, Card, FrameCard, FrameSnapshot, PlayerId } from '../../../engine/types.ts'
 import { CardDetail } from '../../components/CardDetail.tsx'
@@ -45,10 +44,10 @@ import { buildAssetIndex } from '../../data/assets.ts'
 import { collectRarities, rarityOf } from '../../theme/rarity.ts'
 import { BattleView, type BattleSideLook } from './BattleView.tsx'
 import { ReplayBar } from './ReplayBar.tsx'
-import { RunResult, type RunPlayer } from './RunResult.tsx'
+import { type RunPlayer } from './RunResult.tsx'
 import { SimulateBoard, type RunRequest } from './SimulateBoard.tsx'
 
-type Phase = 'edit' | 'result' | 'replay'
+type Phase = 'edit' | 'battle'
 
 /** 一局的**不可变**记录：回放只读它（`ReplayInput` + 本局引擎入参，便于"同 seed 重跑"） */
 export interface RunRecord extends ReplayInput {
@@ -101,10 +100,10 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
   const frames = run === null ? EMPTY_FRAMES : run.outcome.frames
   const total = frames.length
   /**
-   * **唯一的显示帧索引**：结算态固定末帧、回放态跟游标 ——
+   * **唯一的显示帧索引**：战斗态跟游标 ——
    * 棋盘 / 悬浮详情 / 行动条 / 本帧日志**全部只读它**，避免同一屏出现两帧的读数。
    */
-  const displayIndex = phase === 'result' ? Math.max(0, total - 1) : replay.index
+  const displayIndex = replay.index
 
   /** 品阶显示口径表（颜色 / 名称 / 卡框 id）—— 卡面与悬浮窗都用它 */
   const rarityTable = useMemo(() => collectRarities(packs), [packs])
@@ -244,13 +243,13 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
     setRun({ outcome, seed: request.seed, sides, options })
     // 开战即进战斗界面：从第 0 帧自动开播（RW 指示「点开战就应该进战斗界面」）
     setReplay(setPlayingReplay(replayStart(), true, outcome.frames.length))
-    setPhase('replay')
+    setPhase('battle')
   }, [])
 
   /* ---------------- 回放时钟（rAF） ---------------- */
 
   useEffect(() => {
-    if (phase !== 'replay' || !replay.playing) return undefined
+    if (phase !== 'battle' || !replay.playing) return undefined
     let handle = 0
     let previous = -1
     const pump = (now: number): void => {
@@ -268,19 +267,9 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
 
   /* ---------------- 回放操作 ---------------- */
 
-  const openReplay = useCallback((): void => {
-    setReplay((state) => setPlayingReplay(replayStart(state.speed), true, total))
-    setPhase('replay')
-  }, [total])
-
-  /** 战斗界面左上角的「← 回到摆盘」：直接回编辑态（本局产物留着，方便再点一次「查看结算」） */
+  /** 战斗界面左上角的「← 回到摆盘」：直接回编辑态（本局产物留着，方便再点一次「开始战斗」） */
   const backToEdit = useCallback((): void => {
     setPhase('edit')
-  }, [])
-
-  /** 控制条上的「查看结算」：回结算面板（编辑态 + 终局读数） */
-  const showResult = useCallback((): void => {
-    setPhase('result')
   }, [])
 
   const togglePlay = useCallback((): void => {
@@ -307,7 +296,7 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
 
   /** 键盘：空格 = 播放 / 暂停，← → = 逐帧（Shift 加速 ×10），Home / End = 首 / 末帧（输入框 / 下拉里不抢键） */
   useEffect(() => {
-    if (phase !== 'replay') return undefined
+    if (phase !== 'battle') return undefined
     const onKey = (event: KeyboardEvent): void => {
       const tag = event.target instanceof HTMLElement ? event.target.tagName : ''
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
@@ -399,6 +388,7 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
     return {
       seed: run.seed,
       victory,
+      draw: state.draw,
       winnerName: state.winner === null ? '未判定' : state.players[state.winner].name,
       players,
       triggerFrame: state.triggerFrame,
@@ -412,13 +402,9 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
   /** 一句话结算语（控制条走到末帧时显示） */
   const outcomeNote = useMemo((): string => {
     if (summary === null) return ''
-    const reason =
-      summary.victory === 'timeout'
-        ? `到达 MAX_TIME = ${MAX_TIME_SECONDS.toFixed(0)}s 超时（平局判发起方胜）`
-        : summary.victory === 'hp'
-          ? '血量归零'
-          : '未判定'
-    return `${summary.winnerName} 获胜（${reason}）`
+    // AO.2 / AL.6：双杀与超时都按平局判本家（A 方）胜，文案统一「获胜（平局）」。
+    const tied = summary.draw || summary.victory === 'timeout'
+    return `${summary.winnerName} 获胜${tied ? '（平局）' : '（血量归零）'}`
   }, [summary])
 
   /** 当前帧的动作日志（用引擎自己的 `formatAction` 渲染 —— 前端不解析文本、不另写文案） */
@@ -433,13 +419,13 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
 
   /* ---------------- 渲染 ---------------- */
 
-  // **回放 / 结算共用一套版面（3.2 步 · F1 = A）**：左边棋盘 + 控制条，右边**固定宽右栏** ——
-  // 回放填"本帧动作日志"、结算填"终局读数 + 完整日志"。左栏（卡源 + 编辑栏）只在摆盘态出现。
-  if ((phase === 'replay' || phase === 'result') && run !== null && sideLooks !== null) {
+  // **战斗界面（两态之一，106a 合并了原「结算」屏）**：左边棋盘 + 控制条，右边**固定宽右栏**（本帧动作日志）。
+  // 结果不再单独成屏：终局读数由控制条在末帧显示（106b 会改成 dock 结果条）。
+  if (phase === 'battle' && run !== null && sideLooks !== null) {
     const frame = frames[displayIndex]
-    // **补帧系数**：播放中按"帧内余量"插值（画面 60fps 平滑），暂停 / 步进 / 结算时恒为 0
+    // **补帧系数**：播放中按"帧内余量"插值（画面 60fps 平滑），暂停 / 步进时恒为 0
     // ⇒ 停在任意帧时画面严格等于 `frames[i]`（逐帧一致仍可验证）。
-    const fraction = phase === 'replay' && replay.playing ? frameFraction(replay) : 0
+    const fraction = replay.playing ? frameFraction(replay) : 0
     return (
       <CardDetailContext.Provider value={detailApi}>
       <section className="replay">
@@ -447,14 +433,14 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
           <button type="button" className="replay-back" onClick={backToEdit} title="回到摆盘重新编辑（← 左上角）">
             {t('replay.back')}
           </button>
-          <h3>{phase === 'result' ? t('result.title') : t('replay.title')}</h3>
+          <h3>{t('replay.title')}</h3>
           <span className="hint">
             {t('replay.seed')} <code>{String(run.seed)}</code> · {String(total)} {t('replay.seedSuffix')}
           </span>
           <span className="replay-hint">{t('replay.pinHint')}</span>
         </header>
 
-        <div className="replay-stage">
+        <div className={replay.playing ? 'replay-stage replay-stage-solo' : 'replay-stage'}>
           <div className="replay-main">
             <BattleView
               frames={frames}
@@ -466,68 +452,52 @@ export function SimulateMode({ draft, onChange, packs, registry }: SimulateModeP
               cardArtUrlOf={cardArtUrlOf}
               frameUrlOf={frameUrlOf}
               skillIconUrlOf={skillIconUrlOf}
+              report={frameLines[0] ?? ''}
             />
 
-            {phase === 'replay' && (
-              <ReplayBar
-                index={replay.index}
-                total={total}
-                playing={replay.playing}
-                speed={replay.speed}
-                triggerFrame={frame === undefined ? 0 : frame.triggerFrame}
-                timeCs={frame === undefined ? 0 : frame.timeCs}
-                outcomeNote={outcomeNote}
-                onTogglePlay={togglePlay}
-                onStep={stepBy}
-                onSeek={seekTo}
-                onSpeed={pickSpeed}
-                onExit={showResult}
-              />
-            )}
+            <ReplayBar
+              index={replay.index}
+              total={total}
+              playing={replay.playing}
+              speed={replay.speed}
+              triggerFrame={frame === undefined ? 0 : frame.triggerFrame}
+              timeCs={frame === undefined ? 0 : frame.timeCs}
+              outcomeNote={outcomeNote}
+              onTogglePlay={togglePlay}
+              onStep={stepBy}
+              onSeek={seekTo}
+              onSpeed={pickSpeed}
+              onExit={backToEdit}
+            />
           </div>
 
-          <aside className={phase === 'result' ? 'rail rail-result' : 'rail'}>
-            {phase === 'result' && summary !== null ? (
-              <RunResult
-                seed={summary.seed}
-                victory={summary.victory}
-                winnerName={summary.winnerName}
-                players={summary.players}
-                triggerFrame={summary.triggerFrame}
-                timeCs={summary.timeCs}
-                messageCount={summary.messageCount}
-                frameCount={summary.frameCount}
-                lines={summary.lines}
-                onReplay={total > 1 ? openReplay : undefined}
-                onClose={backToEdit}
-              />
-            ) : (
-              <>
-                <div className="rail-head">
-                  <span className="facet-label">{t('replay.logTitle')}</span>
-                  <span className="hint">
-                    {t('replay.logCount', {
-                      frame: frame === undefined ? 0 : frame.triggerFrame,
-                      lines: frameLines.length,
-                    })}
-                  </span>
-                </div>
-                <div className="rail-body">
-                  {frameLines.length === 0 ? (
-                    <EmptyState main={t('replay.emptyFrame')} />
-                  ) : (
-                    <div className="run-log run-log-rail">
-                      {frameLines.map((line, at) => (
-                        <div key={`frame-line-${String(at)}`} className="run-log-line">
-                          {arrowToTri(line)}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-          </aside>
+          {/* 播放中不占版面；暂停 / 步进 / 终局时才把本帧日志推出来（RW 指示） */}
+          {!replay.playing && (
+            <aside className="rail">
+              <div className="rail-head">
+                <span className="facet-label">{t('replay.logTitle')}</span>
+                <span className="hint">
+                  {t('replay.logCount', {
+                    frame: frame === undefined ? 0 : frame.triggerFrame,
+                    lines: frameLines.length,
+                  })}
+                </span>
+              </div>
+              <div className="rail-body">
+                {frameLines.length === 0 ? (
+                  <EmptyState main={t('replay.emptyFrame')} />
+                ) : (
+                  <div className="run-log run-log-rail">
+                    {frameLines.map((line, at) => (
+                      <div key={`frame-line-${String(at)}`} className="run-log-line">
+                        {arrowToTri(line)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </aside>
+          )}
         </div>
       </section>
       {detailNode}

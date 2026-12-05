@@ -50,9 +50,9 @@ DIY 时 90% 的问题都能在界面的「问题」清单里直接看到答案�
 | `schema.invalid`（`deal_damage` + 卡牌目标） | 伤害不能作用于卡牌 | 卡牌没有血量；伤害只能 `own_player` / `enemy_player` |
 | `card.action.duration_not_allowed` | `duration` 用错了地方 | 只有 `gain_stat` + 玩家 + `burn/poison/regen` 这一条通道接受它 |
 | `card.action.heal_amount_negative` | `heal_player` 的 `amount` 写成了负数 | 治疗量必须 ≥ 0；要造成伤害请用 `deal_damage`（表达式里算出负值会在结算时报错中止） |
-| `card.ability.passive_no_trigger` / `card.ability.active_has_trigger` / `card.ability.active_has_condition` | 被动没写 `trigger` / 主动写了 `trigger` / 主动写了 `condition` | 被动补时机；主动删掉 `trigger` 与 `condition`（要条件就写成被动） |
+| `card.ability.passive_no_trigger` / `card.ability.active_has_trigger` | 被动没写 `trigger` / 主动写了 `trigger` | 被动补时机；主动删掉 `trigger`（主动的 `condition` 是允许的，会在释放时判定） |
 | `card.ability.event_not_broadcast` | 时机词引擎不广播（**warn**） | 目前尚未广播的是 `before_action` / `battle_end`；换一个已广播的词 |
-| `card.ability.every_n_not_active` / `priority_not_passive` | 字段放错了地方 | `everyN` 只给主动、`priority` 只给被动 |
+| `card.ability.every_n_not_active` | `everyN` 放错了地方 | `everyN` 只给主动；`priority` 主动 / 被动 / 技能都可以写（整次主动行动取最大） |
 | `card.cooldown.passive_with_active` | `cooldown: -1` 却写了主动能力（**warn**） | 那条主动永远不会生效：要么给行动条，要么去掉 `kind: active` |
 | `card.enchant.*` | 附魔目录问题（id 重复 / 缺 `name` / 三块全空） | 每件附魔要有唯一 `id`、`name`，且 `aura` / `stats` / `actions` 至少一样 |
 | `card.aura.empty` / `card.aura.forbidden_stat` / `card.aura.player_mul_forbidden` | 光环没内容 / 用了禁用的属性位 / 给玩家用了倍率 | 见 [advanced.md](advanced.md) 第 8 节 |

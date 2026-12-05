@@ -22,6 +22,10 @@ cards:                   # 必填：场上卡牌（只引用已注册 id）；sl
     slot: 4
   - id: emberPriest      # medium → 占 2 格（8–9）
     slot: 8
+  - id: critProbe        # small → 占 1 格；暴击探针（50% / +1 倍 + `on_critical` 被动，见卡文件头）
+    slot: 7
+  - id: trigger_probe    # small → 占 1 格；触发器探针（priority / 主动 condition / 数值变化 / 状态到期）
+    slot: 10
 
 skills:                  # 该玩家携带的技能（注册 id 列表）
   - emberOath

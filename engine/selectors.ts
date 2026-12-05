@@ -389,8 +389,8 @@ export function validateQuery(query: SelectorQuery): void {
 
   // `from` 分支：只允许再带 relative / direction
   if (query.from !== undefined) {
-    if (query.from !== 'self' && query.from !== 'event') {
-      throw new Error(`未知的 from 取值：${String(query.from)}（合法取值：self / event）`)
+    if (query.from !== 'self' && query.from !== 'event' && query.from !== 'event_target') {
+      throw new Error(`未知的 from 取值：${String(query.from)}（合法取值：self / event / event_target）`)
     }
     const conflicts = FROM_EXCLUSIVE_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(query, field))
     if (conflicts.length > 0) {
@@ -454,12 +454,17 @@ function slotSpan(boardCard: BoardCard): { from: number; to: number } {
  * 按  的对照表与「合法选择器但零目标 = 静默」改为返回空选择）。
  */
 function selectFrom(
-  from: 'self' | 'event',
+  from: 'self' | 'event' | 'event_target',
   relative: 'adjacent' | undefined,
   direction: 'both' | 'left' | 'right',
   context: SelectContext,
 ): Selection {
-  const source = from === 'self' ? context.self : (context.vars?.['source'] ?? null)
+  const source =
+    from === 'self'
+      ? context.self
+      : from === 'event'
+        ? (context.vars?.['source'] ?? null)
+        : (context.vars?.['card'] ?? null)
   if (!isBoardCard(source)) return EMPTY
   if (relative === 'adjacent') return { ...EMPTY, cards: adjacentCards(source, direction, context) }
   return { ...EMPTY, cards: [source] }

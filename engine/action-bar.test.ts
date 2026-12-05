@@ -6,9 +6,10 @@
 //      （`gauge ÷ period` 不变 ⇒ 只有斜率变化、没有跳变）；**冰冻的两端都不缩放**（进度原样保留）；
 //   ③ **消费 = 满即归零 + 余量结转** —— 只减一个充满周期，多出的部分留作下一轮的起点。
 import { describe, expect, it } from 'vitest'
+import { refreshAuras } from './aura.ts'
 import { applyCardStatus } from './primitives.ts'
 import { actionPeriodCs, consumeActionBar, createBattleState, pruneCardStatuses } from './state.ts'
-import type { BoardCard, Card, PlayerState } from './types.ts'
+import type { AuraDef, BoardCard, Card, PlayerState } from './types.ts'
 
 /** 造一张卡（`cooldown` 单位是 cs —— 与 YAML 读入层换算后的口径一致） */
 function cardOf(cooldown: number): Card {
@@ -138,5 +139,34 @@ describe('冰冻不缩放（进度原样保留）', () => {
     const before = boardCard.gaugeCs
     pruneCardStatuses(player)
     expect(boardCard.gaugeCs).toBe(before)
+  })
+})
+
+describe('光环修正 cdp / cdFlat（AL.2，第 109 组）', () => {
+  /** 造一个只放"自带光环的那张卡"的状态，返回它的 BoardCard */
+  function setupWithAura(cdpFlat: number): { readonly state: ReturnType<typeof createBattleState>; readonly boardCard: BoardCard } {
+    const aura: AuraDef = { select: 'all_own_cards', apply: [{ stat: 'cdp', amount: cdpFlat }] }
+    const state = createBattleState({
+      seed: 1,
+      playerAName: 'A',
+      playerBName: 'B',
+      boardA: [{ card: { ...cardOf(400), aura }, slot: 1 }],
+      boardB: [],
+    })
+    refreshAuras(state, () => {})
+    const boardCard = state.players[1].board[0]
+    if (boardCard === undefined) throw new Error('测试装配错误：boardA 的卡没建出来')
+    return { state, boardCard }
+  }
+
+  it('光环 `apply` 的 `cdp` 平铺参与周期，`mul` 不参与；不传 state 时不读光环', () => {
+    const { state, boardCard } = setupWithAura(-50)
+    expect(actionPeriodCs(boardCard, state)).toBe(200)
+    expect(actionPeriodCs(boardCard)).toBe(400)
+  })
+
+  it('有效 cdp 恰好为零时，周期使用一秒下限', () => {
+    const { state, boardCard } = setupWithAura(-100)
+    expect(actionPeriodCs(boardCard, state)).toBe(100)
   })
 })

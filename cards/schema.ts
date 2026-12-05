@@ -68,6 +68,13 @@ export const KNOWN_EVENTS = [
   'on_burn_tick',
   'on_poison_tick',
   'on_regen_tick',
+  'on_critical',
+  'on_card_stat_changed',
+  'on_card_haste_expired',
+  'on_card_slow_expired',
+  'on_card_thawed',
+  'on_player_lethal',
+  'on_player_revived',
 ] as const
 
 /** `condition.cmp` 封闭词表。 */
@@ -95,8 +102,8 @@ const PLAYER_SELECTORS: readonly string[] = ['own_player', 'enemy_player', 'all_
 /** `apply` 通道禁区（与 `engine/aura.ts` 的 `FORBIDDEN_APPLY_STATS` 一致）。 */
 const FORBIDDEN_APPLY_STATS: readonly string[] = ['speed', 'haste', 'slow', 'freeze']
 
-/** `mul` 通道在 `apply` 禁区之上再禁 `cdp`。 */
-const FORBIDDEN_MUL_STATS: readonly string[] = [...FORBIDDEN_APPLY_STATS, 'cdp']
+/** `mul` 通道在 `apply` 禁区之上再禁 `cdp` / `cdFlat`（周期只吃平铺，见 §18.8）。 */
+const FORBIDDEN_MUL_STATS: readonly string[] = [...FORBIDDEN_APPLY_STATS, 'cdp', 'cdFlat']
 
 /** 效果数额必须引用的原语（写字面量 ⇒ `warn`， / ）。 */
 const EFFECT_AMOUNT_PRIMITIVES: readonly PrimitiveName[] = ['deal_damage', 'heal_player', 'shield', 'repair']
@@ -139,22 +146,40 @@ const EVENT_PARAMS: Readonly<Record<string, readonly string[]>> = {
   battle_end: ['winner', 'own_hp', 'enemy_hp'],
   before_action: ['card', 'slot_index'],
   after_action: ['card', 'slot_index', 'damage_dealt'],
-  on_player_damaged: ['player', 'amount', 'shield_absorbed', 'damage_type'],
-  on_player_healed: ['player', 'amount', 'cleansed_burn', 'cleansed_poison'],
-  on_shield_gained: ['player', 'amount'],
+  on_player_damaged: ['player', 'amount', 'shield_absorbed', 'damage_type', 'critical', 'declared_amount'],
+  on_critical: ['player'],
+  on_player_healed: ['player', 'amount', 'cleansed_burn', 'cleansed_poison', 'critical'],
+  on_shield_gained: ['player', 'amount', 'critical'],
   on_shield_broken: ['player', 'overflow'],
   on_card_destroyed: ['card', 'slot_index'],
   on_card_repaired: ['card', 'slot_index'],
-  // 状态类事件：引擎只广播 `duration`（秒）；`amount` 不属于它们
-  on_card_frozen: ['card', 'duration'],
-  on_card_hasted: ['card', 'duration'],
-  on_card_slowed: ['card', 'duration'],
+  // 状态类事件：引擎只广播 `duration`（秒）；`amount` 不属于它们。
+  // AP.1 追加：同一状态被**延长**时给 `remaining_before` / `remaining_after`（秒，0 = 首次施加）。
+  on_card_frozen: ['card', 'duration', 'remaining_before', 'remaining_after'],
+  on_card_hasted: ['card', 'duration', 'remaining_before', 'remaining_after'],
+  on_card_slowed: ['card', 'duration', 'remaining_before', 'remaining_after'],
   // 充能事件：引擎只广播 `amount`（秒）；`duration` 不属于它
   on_card_charged: ['card', 'amount'],
   on_burn_tick: ['player', 'stacks', 'damage'],
   on_poison_tick: ['player', 'stacks', 'damage'],
   on_regen_tick: ['player', 'stacks', 'heal'],
+  // 数值变化（AP.3 新增）：`amount` = **带符号**增量；`stat` = 属性名
+  on_card_stat_changed: ['card', 'stat', 'amount'],
+  // 状态自然到期：只带 `card`（无来源、无 source_side —— 见下面的严格名单）
+  on_card_haste_expired: [],
+  on_card_slow_expired: [],
+  on_card_thawed: [],
+  // 第 102 组：濒死窗口。`on_player_lethal` 只在结算单位末尾、终局判定前广播一次，
+  // 响应者必须写 `immediate: true`；`on_player_revived` 每次复活成功各广播一条。
+  on_player_lethal: ['player'],
+  on_player_revived: ['player', 'amount'],
 }
+
+/**
+ * **只带 `card` 的事件**（AP.2）：自然到期由引擎在状态计时里发生，没有"某次动作"当来源。
+ * 这些事件连通用参数里的 `source_side` 都不提供，校验期直接拒绝。
+ */
+const CARD_ONLY_EVENTS: readonly string[] = ['on_card_haste_expired', 'on_card_slow_expired', 'on_card_thawed']
 
 /**
  * 主动能力（`kind: active`）的求值上下文 = **那一次主动行动**的参数快照 =
@@ -171,7 +196,7 @@ const VAR_REF_KINDS: Readonly<Record<string, 'card' | 'player'>> = {
 }
 
 /** 卡牌引用的**非 stats** 字段（其余合法字段一律取 `STAT_KEYS` 词表）。 */
-const CARD_REF_EXTRA_FIELDS: readonly string[] = ['speed', 'cooldown', 'multicast', 'slot_index', 'hp']
+const CARD_REF_EXTRA_FIELDS: readonly string[] = ['speed', 'slot_index']
 
 /** 玩家引用的封闭字段表（唯一权威 = 《规则说明书.md》§8.3）。 */
 const PLAYER_REF_FIELDS: readonly string[] = ['hp', 'max_hp', 'hp_pct', 'shield', 'burn', 'poison', 'regen']
@@ -186,6 +211,7 @@ const SOURCE_GUARANTEED_EVENTS: readonly string[] = ['before_action', 'after_act
 /** 某时机词允许的**全部**参数名（通用 + 专属；不保证有来源卡的事件摘掉 `source`）。未知时机词返回 `undefined`。 */
 function eventParamNames(event: string | undefined): readonly string[] | undefined {
   if (event === undefined) return undefined
+  if (CARD_ONLY_EVENTS.includes(event)) return ['event_name', 'tick', 'card']
   const own = EVENT_PARAMS[event]
   if (own === undefined) return undefined
   const universal = SOURCE_GUARANTEED_EVENTS.includes(event)
@@ -204,13 +230,13 @@ function abilityParamNames(ability: {
 }
 
 const STAT_KEY_SET = new Set<string>(ALL_STAT_KEYS)
-/** 卡牌 / 技能的 `stats:` 只认 13 个属性键（`burn` / `poison` / `regen` 写在卡面上是层数，与玩家侧同名）。 */
+/** 卡牌 / 技能的 `stats:` 只认 `STAT_KEYS` 里的属性键（`burn` / `poison` / `regen` 写在卡面上是层数，与玩家侧同名）。 */
 const CARD_STAT_SET = new Set<string>(STAT_KEYS)
 /**
  * 引擎在 `stats` 未声明时按文档给出**非 0 缺省值**的属性键（`speed` 缺省 1、`cdp` 缺省 100）
  * ⇒ 引用它们不算"未定义"（其余键缺省 0，引用未声明的键几乎必然是漏写）。
  */
-const IMPLICIT_STAT_DEFAULTS = new Set<string>(['speed', 'cdp'])
+const IMPLICIT_STAT_DEFAULTS = new Set<string>(['speed', 'cdp', 'cooldown', 'multicast'])
 const DOT_STAT_SET = new Set<string>(DOT_STAT_KEYS)
 const PLAYER_SELECTOR_SET = new Set<string>(PLAYER_SELECTORS)
 const KNOWN_EVENT_SET = new Set<string>(KNOWN_EVENTS)
@@ -230,7 +256,7 @@ const REF_HEADS = new Set<string>(['self', 'this'])
 export interface SelectorDto {
   readonly side?: 'own' | 'enemy' | 'both' | undefined
   readonly zone?: 'cards' | 'player' | undefined
-  readonly from?: 'self' | 'event' | undefined
+  readonly from?: 'self' | 'event' | 'event_target' | undefined
   readonly relative?: 'adjacent' | undefined
   readonly direction?: 'both' | 'left' | 'right' | undefined
   readonly tags?: readonly string[] | undefined
@@ -271,7 +297,6 @@ export interface ActionDto {
   readonly enter?: ExprDto | undefined
   /** 持续效果通道参数——引擎尚未落地，加载时忽略。 */
   readonly exit?: ExprDto | undefined
-  readonly stackLimit?: number | undefined
   /** 仅 `do: enchant` 使用：要施加的附魔 id（目标卡 `enchantments` 目录里那一件）。 */
   readonly enchant?: string | undefined
 }
@@ -294,11 +319,24 @@ export interface AuraDto {
   readonly condition?: ConditionDto | undefined
 }
 
+/**
+ * 触发器声明（AP.3 / stat-changed 批次）：
+ * - `target`：释放期按**事件目标**再筛一层（卡牌选择器；必须确定性 —— 禁 random / sort / limit）；
+ * - `stat`：只在 `on_card_stat_changed` 上有意义，单键或数组，命中其一才唤醒。
+ */
+export interface TriggerDto {
+  readonly event: string
+  readonly target?: string | SelectorDto | undefined
+  readonly stat?: string | readonly string[] | undefined
+  /** 只对 `on_player_lethal` 生效：结算单位末尾同步释放（见 engine/types.ts 的 TriggerSpec.immediate）。 */
+  readonly immediate?: boolean | undefined
+}
+
 export interface AbilityDto {
   readonly id: number
   readonly kind: (typeof ABILITY_KINDS)[number]
   readonly actions: readonly ActionDto[]
-  readonly trigger?: { readonly event: string } | undefined
+  readonly trigger?: TriggerDto | undefined
   readonly condition?: ConditionDto | undefined
   readonly priority?: number | undefined
   readonly everyN?: number | undefined
@@ -345,6 +383,8 @@ export interface CardDto {
   readonly slots?: number | undefined
   readonly owner?: string | undefined
   readonly multicast?: number | undefined
+  /** 每次主动行动的弹药费用（非负整数；>0 必须声明 `stats.ammo`） */
+  readonly ammoCost?: number | undefined
   readonly tags?: readonly string[] | undefined
   readonly hiddenTags?: readonly string[] | undefined
   readonly aura?: AuraDto | undefined
@@ -366,7 +406,7 @@ export interface SkillDto {
   readonly heroes: readonly string[]
   readonly stats?: Readonly<Record<string, number>> | undefined
   readonly priority?: number | undefined
-  readonly trigger?: { readonly event: string } | undefined
+  readonly trigger?: TriggerDto | undefined
   readonly condition?: ConditionDto | undefined
   readonly actions?: readonly ActionDto[] | undefined
   readonly aura?: AuraDto | undefined
@@ -447,7 +487,7 @@ const selectorDtoSchema: z.ZodType<SelectorDto> = z.lazy(() =>
   z.strictObject({
     side: z.enum(['own', 'enemy', 'both']).optional(),
     zone: z.enum(['cards', 'player']).optional(),
-    from: z.enum(['self', 'event']).optional(),
+    from: z.enum(['self', 'event', 'event_target']).optional(),
     relative: z.enum(['adjacent']).optional(),
     direction: z.enum(['both', 'left', 'right']).optional(),
     tags: z.array(z.string()).optional(),
@@ -483,7 +523,12 @@ const conditionDtoSchema: z.ZodType<ConditionDto> = z.lazy(() =>
   ]),
 )
 
-const triggerDtoSchema = z.strictObject({ event: z.string().min(1) })
+const triggerDtoSchema = z.strictObject({
+  event: z.string().min(1),
+  target: z.union([z.string().min(1), selectorDtoSchema]).optional(),
+  stat: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+  immediate: z.boolean().optional(),
+})
 
 const actionDtoSchema = z.strictObject({
   do: z.enum(PRIMITIVE_NAMES),
@@ -495,7 +540,6 @@ const actionDtoSchema = z.strictObject({
   duration: exprDtoSchema.optional(),
   enter: exprDtoSchema.optional(),
   exit: exprDtoSchema.optional(),
-  stackLimit: z.int().min(1).optional(),
   enchant: z.string().min(1).optional(),
 })
 
@@ -588,6 +632,7 @@ export const cardDtoSchema: z.ZodType<CardDto> = z.strictObject({
   slots: z.int().min(1).max(3).optional(),
   owner: z.string().optional(),
   multicast: z.int().min(1).optional(),
+  ammoCost: z.int().min(0).optional(),
   tags: z.array(z.string()).optional(),
   hiddenTags: z.array(z.string()).optional(),
   aura: auraDtoSchema.optional(),
@@ -875,6 +920,7 @@ function checkSelector(
   issues: ValidationError[],
   definedStats?: ReadonlySet<string>,
   params?: readonly string[],
+  allowEventTarget = true,
 ): void {
   if (typeof select === 'string') {
     if (!SELECTOR_SHORTHANDS.includes(select)) {
@@ -887,6 +933,22 @@ function checkSelector(
     return
   }
   if (select.filter !== undefined) checkCondition(select.filter, ctx, [...path, 'filter'], issues, definedStats, params)
+  // AQ.1：`from: event_target` 只在**时机保证有卡牌目标**时放行（事件参数里有 `card`）。
+  // 否则运行期只会静默返回空集，玩家看不到任何报错。
+  if (
+    select.from === 'event_target' &&
+    (!allowEventTarget || (params !== undefined && !params.includes('card')))
+  ) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardSelectorEventTargetUnavailable,
+        '当前时机没有卡牌目标，from: event_target 不会命中',
+        ctx,
+        path,
+        { suggestion: '只在带 card 参数的事件（施加状态、属性变化、受到伤害等卡牌事件）里写 from: event_target' },
+      ),
+    )
+  }
   try {
     // DTO 与引擎类型在嵌套 `filter` 上不同形（驼峰 DTO ↔ 引擎 `Condition`），运行时形状一致
     validateQuery(select as unknown as SelectorQuery)
@@ -1201,16 +1263,19 @@ function checkAction(
   issues: ValidationError[],
   definedStats?: ReadonlySet<string>,
   params?: readonly string[],
+  allowEventTarget = true,
+  /** 濒死窗口里的 `heal_player` 缺省目标就是事件玩家，故不要求写 `target`（第 102 组）。 */
+  requireTarget = true,
 ): void {
-  if (action.target === undefined) {
+  if (action.target === undefined && requireTarget) {
     issues.push(
       problem(LOAD_ERROR_CODES.cardActionNoTarget, '未写 target', ctx, path, {
         severity: 'warn',
         suggestion: ' 要求 target 必填；引擎缺省按 self 处理，本轮按 self 执行',
       }),
     )
-  } else {
-    checkSelector(action.target, ctx, [...path, 'target'], issues, definedStats, params)
+  } else if (action.target !== undefined) {
+    checkSelector(action.target, ctx, [...path, 'target'], issues, definedStats, params, allowEventTarget)
   }
   // `enchant` 参数的专用性：只有 `do: enchant` 接受它
   if (action.do === 'enchant') {
@@ -1234,7 +1299,9 @@ function checkAction(
       }),
     )
   }
-  checkActionTargetKind(action, ctx, path, issues)
+  // 濒死窗口（第 102 组）的治疗允许省略 target（引擎强制事件玩家），此时跳过"原语 × 目标类型"检查：
+  // 缺省 target 会被 `targetKindOf` 当成卡牌，误报 `heal_player 不能作用于卡牌`。
+  if (action.target !== undefined || requireTarget) checkActionTargetKind(action, ctx, path, issues)
 
   if (action.do === 'gain_stat' && action.stat === undefined) {
     issues.push(
@@ -1548,13 +1615,106 @@ function checkStats(
       }),
     )
   }
+  // 暴击（AM.2 / AM.3）：概率是**百分数**，只限制下限 0（允许 > 100 ⇒ 恒暴击）；
+  // 倍率是**额外乘区**（暴击后 = 前值 × (1 + 倍率)），只限制下限 0。
+  const critChance = stats.critChance
+  if (critChance !== undefined && (!Number.isFinite(critChance) || critChance < 0)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsCritChanceNegative,
+        `stats.critChance 必须是非负百分数（当前 ${String(critChance)}）`,
+        ctx,
+        [...path, 'critChance'],
+        { suggestion: '：critChance 写百分数，0 = 永不暴击；允许超过 100（超过即恒暴击）' },
+      ),
+    )
+  }
+  const critMultiplier = stats.critMultiplier
+  if (critMultiplier !== undefined && (!Number.isFinite(critMultiplier) || critMultiplier < 0)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsCritMultiplierNegative,
+        `stats.critMultiplier 必须是非负数（当前 ${String(critMultiplier)}）`,
+        ctx,
+        [...path, 'critMultiplier'],
+        { suggestion: '：critMultiplier 是额外乘区，缺省 1（暴击 = 两倍），0 与不写等价；要关掉暴击加成请把暴击率设为 0' },
+      ),
+    )
+  }
+  // AL.2（第 109 组）：`stats` 的三层边界 —— 冷却 / 减冷却 / 轮数 / 资源。
+  const cooldown = stats.cooldown
+  if (cooldown !== undefined && (!Number.isFinite(cooldown) || cooldown < 0)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsCooldownNegative,
+        `stats.cooldown 必须是非负秒数（当前 ${String(cooldown)}）`,
+        ctx,
+        [...path, 'cooldown'],
+        { suggestion: '：cooldown 写秒（两位小数），局内副本由 gain_stat 增减' },
+      ),
+    )
+  }
+  const cdFlat = stats.cdFlat
+  if (cdFlat !== undefined && !Number.isFinite(cdFlat)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsCdFlatInvalid,
+        `stats.cdFlat 必须是有限秒数（当前 ${String(cdFlat)}）`,
+        ctx,
+        [...path, 'cdFlat'],
+        { suggestion: '：cdFlat 为固定减秒，可为负（加冷却）；最终周期仍不低于 1s' },
+      ),
+    )
+  }
+  const multicast = stats.multicast
+  if (multicast !== undefined && (!Number.isInteger(multicast) || multicast < 0)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsMulticastInvalid,
+        `stats.multicast 必须是非负整数（当前 ${String(multicast)}）`,
+        ctx,
+        [...path, 'multicast'],
+        { suggestion: '：multicast 是轮数增量，有效轮数 = max(1, 顶层基础 + 修正)' },
+      ),
+    )
+  }
+  const ammo = stats.ammo
+  if (ammo !== undefined && (!Number.isInteger(ammo) || ammo < 0)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsAmmoInvalid,
+        `stats.ammo 必须是非负整数（当前 ${String(ammo)}）`,
+        ctx,
+        [...path, 'ammo'],
+        { suggestion: '：ammo 是开战上限与初始余量，局内由 gain_stat 增减、不能为负' },
+      ),
+    )
+  }
+  const cnt = stats.cnt
+  if (cnt !== undefined && !Number.isInteger(cnt)) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardStatsCntInvalid,
+        `stats.cnt 必须是整数（当前 ${String(cnt)}）`,
+        ctx,
+        [...path, 'cnt'],
+        { suggestion: '：cnt 是计数初值，可为负、无上限' },
+      ),
+    )
+  }
 }
 
 function checkTrigger(
-  trigger: { readonly event: string },
+  trigger: {
+    readonly event: string
+    readonly target?: string | SelectorDto | undefined
+    readonly stat?: string | readonly string[] | undefined
+    readonly immediate?: boolean | undefined
+  },
   ctx: ValidationContext,
   path: readonly (string | number)[],
   issues: ValidationError[],
+  definedStats?: ReadonlySet<string>,
 ): void {
   if (!KNOWN_EVENT_SET.has(trigger.event)) {
     issues.push(
@@ -1562,6 +1722,118 @@ function checkTrigger(
         severity: 'warn',
         suggestion: `已落地的时机：${KNOWN_EVENTS.join(' / ')}；其余时机该被动不会触发`,
       }),
+    )
+  }
+  const params = eventParamNames(trigger.event)
+  if (trigger.target !== undefined) {
+    checkSelector(trigger.target, ctx, [...path, 'target'], issues, definedStats, params)
+    const query = trigger.target as SelectorDto
+    if (typeof query === 'object' && query !== null) {
+      // AP.3：触发期筛目标必须**确定性** —— 不洗牌、不排序、不 limit（否则同名被动唤醒顺序受 rng 影响）
+      if (query.random === true || query.sort !== undefined || query.limit !== undefined) {
+        issues.push(
+          problem(
+            LOAD_ERROR_CODES.cardAbilityTriggerTargetNotDeterministic,
+            'trigger.target 必须确定性：不能写 random / sort / limit',
+            ctx,
+            [...path, 'target'],
+          ),
+        )
+      }
+      if (query.zone === 'player') {
+        issues.push(
+          problem(
+            LOAD_ERROR_CODES.cardAbilityTriggerTargetNotCard,
+            'trigger.target 只筛选卡牌目标，不能点名玩家',
+            ctx,
+            [...path, 'target'],
+          ),
+        )
+      }
+    } else if (typeof trigger.target === 'string' && PLAYER_SELECTOR_SET.has(trigger.target)) {
+      issues.push(
+        problem(
+          LOAD_ERROR_CODES.cardAbilityTriggerTargetNotCard,
+          'trigger.target 只筛选卡牌目标，不能点名玩家',
+          ctx,
+          [...path, 'target'],
+        ),
+      )
+    } else if (
+      trigger.target === 'random_own_card' ||
+      trigger.target === 'random_enemy_card'
+    ) {
+      // AQ.2：缩写等价于对象写法里的 `random: true`，同样会消耗战斗随机数。
+      issues.push(
+        problem(
+          LOAD_ERROR_CODES.cardAbilityTriggerTargetNotDeterministic,
+          `trigger.target 必须确定性：不能写 ${trigger.target}（随机缩写会消耗战斗随机数）`,
+          ctx,
+          [...path, 'target'],
+          { suggestion: '改用 all_own_cards / adjacent_to_self 等确定性缩写，或对象写法并去掉 random' },
+        ),
+      )
+    }
+    if (params !== undefined && !params.includes('card')) {
+      issues.push(
+        problem(
+          LOAD_ERROR_CODES.cardAbilityTriggerTargetNotCard,
+          `时机 ${trigger.event} 没有卡牌目标，trigger.target 不会命中`,
+          ctx,
+          [...path, 'target'],
+          { severity: 'warn' },
+        ),
+      )
+    }
+  }
+  if (trigger.stat !== undefined) {
+    if (trigger.event !== 'on_card_stat_changed') {
+      issues.push(
+        problem(
+          LOAD_ERROR_CODES.cardAbilityTriggerStatUnknown,
+          `trigger.stat 只对 on_card_stat_changed 有意义（当前是 ${trigger.event}）`,
+          ctx,
+          [...path, 'stat'],
+          { severity: 'warn' },
+        ),
+      )
+    }
+    const stats = typeof trigger.stat === 'string' ? [trigger.stat] : trigger.stat
+    for (const stat of stats) {
+      if (!STAT_KEY_SET.has(stat)) {
+        issues.push(
+          problem(
+            LOAD_ERROR_CODES.cardAbilityTriggerStatUnknown,
+            `trigger.stat 未知属性：${stat}`,
+            ctx,
+            [...path, 'stat'],
+            { suggestion: `属性词表：${ALL_STAT_KEYS.join(' / ')}` },
+          ),
+        )
+      }
+    }
+  }
+  // 第 102 组：`immediate` 只对濒死窗口开放；别的时机写了只在读取期报 NOTE（运行时仍按普通触发排队）。
+  if (trigger.immediate === true && trigger.event !== 'on_player_lethal') {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardAbilityImmediateUnsupported,
+        `immediate 目前只对 on_player_lethal 生效（当前是 ${trigger.event}）`,
+        ctx,
+        [...path, 'immediate'],
+        { severity: 'note', suggestion: '：本条目仍按普通触发排队，不会立即执行' },
+      ),
+    )
+  }
+  if (trigger.event === 'on_player_lethal' && trigger.immediate !== true) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardAbilityImmediateRequired,
+        'on_player_lethal 需要 immediate: true 才会进入濒死窗口',
+        ctx,
+        [...path, 'immediate'],
+        { severity: 'warn', suggestion: '：不写 immediate 时该条目永远不会触发' },
+      ),
     )
   }
 }
@@ -1581,7 +1853,33 @@ function checkAbility(
         }),
       )
     } else {
-      checkTrigger(ability.trigger, ctx, [...path, 'trigger'], issues)
+      checkTrigger(ability.trigger, ctx, [...path, 'trigger'], issues, definedStats)
+      // 第 102 组：濒死窗口只放行治疗；窗口内目标固定为事件玩家（写了别的 target 会被忽略 → warn）。
+      if (ability.trigger.event === 'on_player_lethal') {
+        for (const [index, action] of ability.actions.entries()) {
+          if (action.do !== 'heal_player') {
+            issues.push(
+              problem(
+                LOAD_ERROR_CODES.cardAbilityLethalActionInvalid,
+                `on_player_lethal 只允许 heal_player（当前是 ${action.do}）`,
+                ctx,
+                [...path, 'actions', index, 'do'],
+                { suggestion: '：濒死窗口只做治疗，不能附带伤害 / 护盾 / 状态等效果' },
+              ),
+            )
+          } else if (action.target !== undefined && action.target !== 'own_player') {
+            issues.push(
+              problem(
+                LOAD_ERROR_CODES.cardAbilityLethalHealTargetIgnored,
+                '濒死窗口里的 heal_player 固定作用于事件玩家，target 会被忽略',
+                ctx,
+                [...path, 'actions', index, 'target'],
+                { severity: 'warn', suggestion: '：建议省略 target' },
+              ),
+            )
+          }
+        }
+      }
     }
     if (ability.everyN !== undefined) {
       issues.push(
@@ -1591,6 +1889,8 @@ function checkAbility(
       )
     }
   } else {
+    // 主动：`priority`（AN.2 = A / AO.5 = A）与 `condition`（AN.5 = D）都允许写；
+    // 条件在**释放那一 cs**判定（整组取「且」），见 engine/tick.ts 的 recordAction / releaseReady。
     if (ability.trigger !== undefined) {
       issues.push(
         problem(LOAD_ERROR_CODES.cardAbilityActiveHasTrigger, 'active 能力不得写 trigger', ctx, [...path, 'trigger'], {
@@ -1598,30 +1898,23 @@ function checkAbility(
         }),
       )
     }
-    if (ability.priority !== undefined) {
-      issues.push(
-        problem(LOAD_ERROR_CODES.cardAbilityPriorityNotPassive, 'priority 仅 passive 能力可用', ctx, [...path, 'priority'], {
-          severity: 'warn',
-        }),
-      )
-    }
-    if (ability.condition !== undefined) {
-      issues.push(
-        problem(
-          LOAD_ERROR_CODES.cardAbilityActiveHasCondition,
-          'active 能力不得写 condition',
-          ctx,
-          [...path, 'condition'],
-          { suggestion: '：主动条目没有条件；要"满足条件才结算"请写成 passive + trigger' },
-        ),
-      )
-    }
   }
-  if (ability.condition !== undefined && ability.kind === 'passive') {
+  if (ability.condition !== undefined) {
     checkCondition(ability.condition, ctx, [...path, 'condition'], issues, definedStats, abilityParamNames(ability))
   }
   for (const [index, action] of ability.actions.entries()) {
-    checkAction(action, ctx, [...path, 'actions', index], issues, definedStats, abilityParamNames(ability))
+    // AQ.1：主动能力没有事件上下文 —— `from: event_target` 在那里永远取不到卡。
+    // 第 102 组：濒死窗口的治疗缺省目标就是事件玩家，故不要求写 `target`。
+    checkAction(
+      action,
+      ctx,
+      [...path, 'actions', index],
+      issues,
+      definedStats,
+      abilityParamNames(ability),
+      ability.kind !== 'active',
+      ability.trigger?.event !== 'on_player_lethal',
+    )
   }
 }
 
@@ -1679,6 +1972,18 @@ export function validateCard(
   }
 
   checkStats(dto.stats ?? {}, ctx, ['stats'], issues)
+  // `ammoCost > 0` 必须有 `stats.ammo`（弹药初始量 / 上限）
+  if (dto.ammoCost !== undefined && dto.ammoCost > 0 && dto.stats?.ammo === undefined) {
+    issues.push(
+      problem(
+        LOAD_ERROR_CODES.cardAmmoCostWithoutAmmo,
+        `ammoCost = ${String(dto.ammoCost)} 但没有声明 stats.ammo`,
+        ctx,
+        ['ammoCost'],
+        { suggestion: '：耗弹卡必须同时写 stats.ammo（初始弹量 / 上限）' },
+      ),
+    )
+  }
   // self.<stat> / this.<stat> 引用的字段必须是本卡 stats 里声明过的键
   const definedStats = new Set<string>(Object.keys(dto.stats ?? {}))
 
@@ -1960,13 +2265,48 @@ export function validateSkill(
     )
   }
   if (dto.trigger !== undefined) checkTrigger(dto.trigger, ctx, ['trigger'], issues)
+  // 第 102 组：技能也能当濒死窗口的响应者 —— 与卡牌被动同口径（只放行治疗、目标固定事件玩家）。
+  if (dto.trigger?.event === 'on_player_lethal') {
+    for (const [index, action] of actions.entries()) {
+      if (action.do !== 'heal_player') {
+        issues.push(
+          problem(
+            LOAD_ERROR_CODES.cardAbilityLethalActionInvalid,
+            `on_player_lethal 只允许 heal_player（当前是 ${action.do}）`,
+            ctx,
+            ['actions', index, 'do'],
+            { suggestion: '：濒死窗口只做治疗，不能附带伤害 / 护盾 / 状态等效果' },
+          ),
+        )
+      } else if (action.target !== undefined && action.target !== 'own_player') {
+        issues.push(
+          problem(
+            LOAD_ERROR_CODES.cardAbilityLethalHealTargetIgnored,
+            '濒死窗口里的 heal_player 固定作用于事件玩家，target 会被忽略',
+            ctx,
+            ['actions', index, 'target'],
+            { severity: 'warn', suggestion: '：建议省略 target' },
+          ),
+        )
+      }
+    }
+  }
   if (dto.condition !== undefined) {
     checkCondition(dto.condition, ctx, ['condition'], issues, definedStats, eventParamNames(dto.trigger?.event))
   }
   if (dto.aura !== undefined) checkAura(dto.aura, ctx, ['aura'], issues, definedStats)
 
   for (const [index, action] of actions.entries()) {
-    checkAction(action, ctx, ['actions', index], issues, definedStats, eventParamNames(dto.trigger?.event))
+    checkAction(
+      action,
+      ctx,
+      ['actions', index],
+      issues,
+      definedStats,
+      eventParamNames(dto.trigger?.event),
+      true,
+      dto.trigger?.event !== 'on_player_lethal',
+    )
   }
 
   const knownHeroes = options.knownHeroIds

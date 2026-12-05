@@ -86,15 +86,15 @@ const SCENARIOS = [
   {
     id: 'tutorial-deck-seed42',
     group: 'tutorial-deck（教学包 + 阵容样例）',
-    note: '接线路径（教学包 + 阵容样例）：读取 → 校验 → 装配 → 对局',
+    note: '接线路径（教学包 + 模板阵容 `tutorial/templates/decks/myDeck.yml`）：读取 → 校验 → 装配 → 对局',
     args: [
       'simulator/run.ts',
       '--pack',
       'tutorial/templates/packs',
       '--deckA',
-      'decks/example.yml',
+      'tutorial/templates/decks/myDeck.yml',
       '--deckB',
-      'decks/example.yml',
+      'tutorial/templates/decks/myDeck.yml',
       '--seed',
       '42',
     ],
@@ -108,9 +108,9 @@ const SCENARIOS = [
       '--pack',
       'tutorial/templates/packs',
       '--deckA',
-      'decks/example.yml',
+      'tutorial/templates/decks/myDeck.yml',
       '--deckB',
-      'decks/example.yml',
+      'tutorial/templates/decks/myDeck.yml',
       '--seed',
       '1',
     ],
@@ -124,9 +124,9 @@ const SCENARIOS = [
       '--pack',
       'tutorial/templates/packs',
       '--deckA',
-      'decks/example.yml',
+      'tutorial/templates/decks/myDeck.yml',
       '--deckB',
-      'decks/example.yml',
+      'tutorial/templates/decks/myDeck.yml',
       '--seed',
       '20261005',
     ],
@@ -461,7 +461,9 @@ function main() {
       console.log(`=== 基准已写入：${baselinePath}（${String(Object.keys(scenarios).length)} 条）===`)
       console.log('    若这是**首次**冻结：请把下面这行贴回给 Agent —— 它会登记进。')
       console.log(`    packageVersion=${packageVersion}`)
-      process.exitCode = failed ? 1 : 0
+      // `--update` 的使命是"写基准"：上面已对自洽性不合格提前 return 1，
+      // 走到这里时 `failed` 只可能来自"与旧基准不一致"（重冻时的预期现象）⇒ 写成功即退出 0。
+      process.exitCode = 0
       return
     }
 

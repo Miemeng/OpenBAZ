@@ -6,7 +6,7 @@
 // 边界：`self.atk` 这类**引用路径不翻**（用负向断言排除 id 后面跟 `.` 的情况），
 // 免得把可机读的路径变成"自身.攻击"。
 
-/** 词表 id → 中文说法（原语 9 / 时机词 17 / 选择器 13 / 常用数值位） */
+/** 词表 id → 中文说法（原语 9 / 时机词 20 / 选择器 13 / 常用数值位） */
 export const TERM_LABELS: Readonly<Record<string, string>> = {
   // —— 动作原语（9）——
   deal_damage: '造成伤害',
@@ -19,7 +19,7 @@ export const TERM_LABELS: Readonly<Record<string, string>> = {
   repair: '修复',
   enchant: '施加附魔',
 
-  // —— 时机词（17）——
+  // —— 时机词（20）——
   battle_start: '战斗开始',
   battle_end: '战斗结束',
   before_action: '行动前',
@@ -37,6 +37,11 @@ export const TERM_LABELS: Readonly<Record<string, string>> = {
   on_burn_tick: '灼烧结算',
   on_poison_tick: '剧毒结算',
   on_regen_tick: '再生结算',
+  on_critical: '暴击时',
+  on_card_stat_changed: '属性变化时',
+  on_card_haste_expired: '加速结束时',
+  on_card_slow_expired: '减速结束时',
+  on_card_thawed: '解冻时',
 
   // —— 选择器缩写（13）——
   self: '自身',

@@ -1,0 +1,34 @@
+id: critProbe
+name: 暴击探针
+version: 1
+size: small
+cooldown: 1.00
+rarity: bronze
+stats:
+  atk: 9
+  critChance: 50.0
+  critMultiplier: 1.0
+  value: 1
+tags:
+  - human
+abilities:
+  # 主动：暴击会让伤害与毒层数一起翻倍（同一目标一次行动只掷一次）
+  - id: 1
+    kind: active
+    actions:
+      - do: deal_damage
+        target: enemy_player
+        amount: { ref: self.atk }
+      - do: gain_stat
+        target: enemy_player
+        stat: poison
+        amount: 2
+  # 被动：暴击时回血（治疗也吃暴击倍率）
+  - id: 2
+    kind: passive
+    trigger:
+      event: on_critical
+    actions:
+      - do: heal_player
+        target: own_player
+        amount: 1

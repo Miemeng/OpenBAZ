@@ -159,3 +159,29 @@ describe('光环数额写表达式', () => {
     }).toThrow(/事件参数 amount 不存在/)
   })
 })
+
+describe('光环筛选读上一帧快照（AK.11 / R-109 复验 [P2]）', () => {
+  it('本帧新增的光环加成，下一帧才对该筛选可见', () => {
+    const buffer = cardOf('buffer', { atk: 1 }, {
+      select: 'all_own_cards',
+      apply: [{ stat: 'atk', amount: 1 }],
+    })
+    const gate = cardOf('gate', { atk: 5 }, {
+      select: {
+        side: 'own',
+        filter: { cmp: 'gte', left: { ref: 'this.atk' }, right: 6 },
+      },
+      apply: [{ stat: 'atk', amount: 10 }],
+    })
+    const { state, emit } = setup([buffer, gate])
+    const gateCard = boardCardOf(state, 1, 1)
+
+    // 第一帧：筛选里 `this.atk` 读的是光环叠加前的 5，未命中 ⇒ gate 只有 buffer 的 +1
+    refreshAuras(state, emit)
+    expect(effectiveStat(state, gateCard, 'atk')).toBe(6)
+
+    // 第二帧：上一帧快照里 gate.atk = 6 ⇒ 命中，+10 生效
+    refreshAuras(state, emit)
+    expect(effectiveStat(state, gateCard, 'atk')).toBe(16)
+  })
+})

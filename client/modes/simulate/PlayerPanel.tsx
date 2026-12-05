@@ -51,6 +51,7 @@ export function PlayerPanel({
   onSave,
 }: PlayerPanelProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [decksOpen, setDecksOpen] = useState(false)
   const assets = useMemo(() => buildAssetIndex(packs), [packs])
 
   const heroes = packs.flatMap((pack) => pack.heroes)
@@ -101,13 +102,21 @@ export function PlayerPanel({
           点一行 = 导入到**本侧**；「保存」= 导出本侧 YAML + 复制到剪贴板，并把产物加进清单 */}
       <div className="deck-files">
         <div className="deck-files-head">
-          <span className="facet-label">
-            {t('panel.deckFiles')} {String(deckFiles.length)}
-          </span>
+          <button
+            type="button"
+            className="chip deck-toggle"
+            aria-expanded={decksOpen}
+            onClick={() => {
+              setDecksOpen((open) => !open)
+            }}
+          >
+            {t('panel.deckFiles')} {String(deckFiles.length)} {decksOpen ? '▾' : '▸'}
+          </button>
           <button type="button" className="chip" title={t('panel.saveTitle')} onClick={onSave}>
             {t('panel.save')}
           </button>
         </div>
+        {decksOpen && (
         <ul className="deck-list">
           {deckFiles.length === 0 && (
             <li>
@@ -136,6 +145,7 @@ export function PlayerPanel({
             )
           })}
         </ul>
+        )}
       </div>
 
       {/* **一行**：头像 + 血量（左）→ 技能横向滚动窗口（右）。

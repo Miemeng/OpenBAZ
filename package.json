@@ -1,6 +1,6 @@
 {
   "name": "openbaz",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "DIY自走棋OpenBaz",
   "author": "OpenBaz",
@@ -17,7 +17,7 @@
     "lint:fix": "eslint . --fix",
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
-    "verify": "npm run check:config && npm run typecheck && npm run typecheck:client && npm run lint && npm run test && node simulator/run.ts --deckA decks/testA.yml --deckB decks/testB.yml --seed 42 && npm run build:web",
+    "verify": "npm run check:config && npm run typecheck && npm run typecheck:client && npm run lint && npm run test && node simulator/run.ts --deckA decks/testA.yml --deckB decks/testB.yml --seed 42 && npm run build:web && npm run regression",
     "regression": "node tools/regression-check.mjs",
     "regression:update": "node tools/regression-check.mjs --update",
     "build": "tsc --noEmit -p tsconfig.json",
@@ -30,9 +30,9 @@
     "sim:run:quiet": "node simulator/run.ts --deckA decks/testA.yml --deckB decks/testB.yml --seed 42 --quiet",
     "sim:validate": "node simulator/validate.ts",
     "desktop:host": "vite build --config vite.desktop.config.ts",
-    "desktop:start": "npm run build:web && npm run desktop:host && electron .",
-    "icon": "node tools/make-icon.mjs",
-    "desktop:pack": "npm run icon && npm run build:web && npm run desktop:host && electron-builder --win",
+    "desktop:web": "set OPENBAZ_PACK_TARGET=desktop&& npm run build:web",
+    "desktop:start": "npm run desktop:web && npm run desktop:host && electron .",
+    "desktop:pack": "npm run desktop:web && npm run desktop:host && electron-builder --win",
     "desktop:pack:cn": "set ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/&& set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/&& npm run desktop:pack"
   },
   "devDependencies": {
@@ -64,6 +64,7 @@
     },
     "files": [
       "desktop/main.cjs",
+      "desktop/navigation.cjs",
       "desktop/preload.cjs",
       "desktop/dist/host.cjs",
       "dist/**/*",
@@ -73,6 +74,10 @@
       {
         "from": "packs/base",
         "to": "packs/base"
+      },
+      {
+        "from": "decks/example.yml",
+        "to": "decks/example.yml"
       },
       {
         "from": "tutorial",

@@ -85,14 +85,14 @@ describe('cards[].stats（C5 覆盖）', () => {
     expect(bad.errors.length).toBeGreaterThan(0)
   })
 
-  it('speed / cdp 禁写 ⇒ error；其余键放行', () => {
+  it('speed 禁写 ⇒ error；cdp 自第 109 组起放行；其余键放行', () => {
     const registry = registryOf([cardOf('c1', { atk: 5 })])
 
     const speed = validateDeck(dtoOf('hero: myHero\ncards:\n  - id: c1\n    slot: 1\n    stats: { speed: 2 }\n'), registry, CTX)
     expect(speed.some((issue) => issue.message.includes('不得覆盖 speed'))).toBe(true)
 
     const cdp = validateDeck(dtoOf('hero: myHero\ncards:\n  - id: c1\n    slot: 1\n    stats: { cdp: 50 }\n'), registry, CTX)
-    expect(cdp.some((issue) => issue.message.includes('不得覆盖 cdp'))).toBe(true)
+    expect(cdp).toHaveLength(0)
 
     const fine = validateDeck(dtoOf('hero: myHero\ncards:\n  - id: c1\n    slot: 1\n    stats: { atk: 9 }\n'), registry, CTX)
     expect(fine).toHaveLength(0)

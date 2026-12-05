@@ -26,7 +26,7 @@ import { renderRow, validatePlacements } from '../engine/board.ts'
 import { PACKS_ROOT } from '../cards/loader.ts'
 import type { ValidationError } from '../cards/types.ts'
 import { DEFAULT_LOG_LEVEL, parseLogLevel, renderSetup } from '../engine/log.ts'
-import { csToSeconds, createBattleState, MAX_TIME_SECONDS } from '../engine/state.ts'
+import { csToSeconds, createBattleState } from '../engine/state.ts'
 import { runBattle } from '../engine/tick.ts'
 import type { BattleOptions, LocaleTable, LogLevel } from '../engine/types.ts'
 import { hasFatal, loadDecks } from './deck.ts'
@@ -299,10 +299,8 @@ function main(): void {
     out(`=== 提示消息 ${String(state.messages.length)} 条（已在日志中以 [ NOTE] / [ WARN] 行标出）===`)
   }
   const winnerName = state.winner === null ? '未判定' : state.players[state.winner].name
-  const reason =
-    result.victory === 'timeout'
-      ? `到达 MAX_TIME=${MAX_TIME_SECONDS.toFixed(2)}s（超时判平局，平局视为发起方 ${state.players[1].name} 获胜）`
-      : '血量归零'
+  // AL.6（RW 简化口径）：双杀与超时都按平局判本家（A 方）胜，文案统一「获胜（平局）」。
+  const reason = state.draw ? '平局' : '血量归零'
   out(`=== 结果：${winnerName} 获胜（${reason}）===`)
   out(
     `=== 用时：触发帧=${String(state.triggerFrame)} 全局帧=${String(state.timeCs)}（${csToSeconds(state.timeCs).toFixed(2)}s）===`,

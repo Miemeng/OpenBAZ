@@ -2,7 +2,7 @@
 
 > 本文件只讲**目录结构**与**怎么复制**，不讲玩法与字段细则。
 > 字段的完整定义见《YAML 数据格式规范》；本目录里的模板注释也把每个字段的用法写清了，照着改即可。
-> **命名口径**：**字段名与 id 都是驼峰**（`hiddenTags` / `engineRange` / `stackLimit` / `myPack` / `myCard` / `myHero` / `mySkill`）；而**封闭词表的值仍一律小写下划线**（`deal_damage` / `on_player_damaged` / `enemy_player` / `all_own_cards` …）。文件内 `id` 必须与**文件名（角色还要加目录名）**逐字一致。
+> **命名口径**：**字段名与 id 都是驼峰**（`hiddenTags` / `engineRange` / `priority` / `myPack` / `myCard` / `myHero` / `mySkill`）；而**封闭词表的值仍一律小写下划线**（`deal_damage` / `on_player_damaged` / `enemy_player` / `all_own_cards` …）。文件内 `id` 必须与**文件名（角色还要加目录名）**逐字一致。
 > **说明**：目录结构已按当前规范落好（驼峰 id + 字段名驼峰 + 技能并入卡包 + 角色资源单独放）；第 1 节是当前实况，第 2 节是复制步骤，第 3 节是几个容易踩的约定。
 
 ---
@@ -12,6 +12,8 @@
 ```text
 tutorial/templates/
 ├── README.md                       ← 本文件
+├── decks/
+│   └── myDeck.yml                  ← 配套样例阵容（只引用 myPack 的 myHero / myCard / mySkill）
 └── packs/
     └── myPack/                     ← 包目录：目录名 = pack.yml 里的 id
         ├── pack.yml                包定义：id / name / version / owner / engineRange
@@ -58,3 +60,4 @@ tutorial/templates/
 | **`rarities.yml`** | 只在需要自定义品阶时放包根；只用内置 `bronze / silver / gold / diamond` 的包不用写。 |
 | **卡牌价值** | **就是 `stats.value`**（卡面数值表里的一项）；缺省取本卡**当前品阶**的 `value`（品阶表项）。★ 卡面上的旧字段 `buyPrize` / `prize` **已废除**。品阶与价值的默认表在基础包 `base` 的 `rarities.yml`。 |
 | **字段名** | **字段名与 id 都已改驼峰**—— 见文件头"命名口径"。 |
+| **配套样例阵容** | `templates/decks/myDeck.yml` 只引用 `myPack`（`myHero` / `myCard` / `mySkill`），可直接当 `--deckA` / `--deckB` 跑通「教学包 + 阵容」；`decks/example.yml` 是**基础包专属**示例（只引用 `packs/base`），不再引用 `myPack`。 |
